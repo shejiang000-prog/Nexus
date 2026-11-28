@@ -515,6 +515,8 @@ func (s *selector) watch() {
 	var previousPackets packetCounters
 	lastProgress := time.Now()
 	var weak int
+	var lastDelivery, checkPauseAt, nextExpected time.Time
+	var dropping bool
 	var observed *transportLane
 	var losses lossWindow
 	var healthyBurst bool
@@ -555,7 +557,7 @@ func (s *selector) watch() {
 		l := s.current()
 		if s.androidVPN && s.wake != nil {
 			last := time.Unix(0, l.last.Load())
-			sleep := l.active.Load() == 0 || l.opening.Load() == 0 && time.Since(last) > 3*time.Second
+			sleep := l.active.Load() == 0 || l.opening.Load() == 0 && time.Since(last) > 3*time.Second && checkPauseAt.IsZero()
 			if l.kind == "h2" {
 				sleep = s.recoveryBlocked.Load() || last.Before(nextProbe) || time.Since(last) > time.Second
 			}
@@ -591,6 +593,8 @@ func (s *selector) watch() {
 			prev = 0
 			previousStalls = 0
 			previousDelivered = 0
+			lastDelivery, checkPauseAt, nextExpected = time.Time{}, time.Time{}, time.Time{}
+			dropping = false
 			answered, previousSubmitted, peakRate = 0, 0, 0
 			sampled = time.Now().Add(-500 * time.Millisecond)
 			peakAt, nextCapacity, lastHeadOK, nextReview, lastBurst = time.Time{}, time.Time{}, time.Time{}, time.Time{}, time.Time{}
@@ -682,18 +686,55 @@ func (s *selector) watch() {
 		}
 		stalls := l.stalledReads.Load()
 		waited := stalls != previousStalls
+		lastIO := time.Unix(0, l.last.Load())
+		if moved {
+			// Allow a sparse source its observed interval plus half a window.
+			// Several reads in one window already establish continuous delivery.
+			grace := 1250 * time.Millisecond
+			if gap := lastIO.Sub(lastDelivery); gap > 0 && gap <= 3*time.Second {
+				grace = gap + 250*time.Millisecond
+				// Keep the expected return of a periodic burst even when its
+				// final small batch arrives in the next sampling window.
+				if expected := lastIO.Add(gap + 50*time.Millisecond); expected.After(nextExpected) {
+					nextExpected = expected
+				}
+			}
+			if stalls-previousStalls >= 2 {
+				grace = 0
+			}
+			if at.Sub(lastHeadOK) < 5*time.Second {
+				// A short healthy pause can recur between application bursts.
+				// Keep the deadline armed in case this pause lasts longer.
+				grace = max(grace, time.Second, nextExpected.Sub(lastIO))
+			}
+			lastDelivery, checkPauseAt = lastIO, lastIO.Add(grace)
+		} else if l.active.Load() == 0 {
+			checkPauseAt = time.Time{}
+		}
 		previousStalls = stalls
 		waiting := l.opening.Load() > 0 || previousSubmitted > answered && delta == 0
 		previousSubmitted = submitted
+		downloadPaused := !moved && !waiting && !checkPauseAt.IsZero() && !at.Before(checkPauseAt)
+		if downloadPaused || !moved && waiting {
+			checkPauseAt = time.Time{}
+		}
+		// A partial last window can look slow. Wait for another delivery
+		// window unless a still-busy stream qualifies for the loss HEAD.
+		busyNow := delta >= 1<<20 && at.Sub(lastIO) <= 50*time.Millisecond
+		confirmedDrop := moved && rateDropped && (dropping || busyNow)
+		dropping = moved && rateDropped
 		// Delivered bytes are demand, not a capacity estimate. A low stable
 		// rate (including a source that paces each read) needs no probes.
-		suspect := waiting && !moved || moved && (rateDropped || loss || inflated)
+		suspect := waiting && !moved || confirmedDrop || moved && (loss || inflated)
 		if businessStalled && at.Sub(lastHeadOK) < 5*time.Second &&
 			(submitted == answered || at.Sub(lastProgress) < 500*time.Millisecond) {
 			suspect = false
 		}
-		idle := time.Since(time.Unix(0, l.last.Load())) > 3*time.Second
-		idle = idle && l.opening.Load() == 0
+		if downloadPaused {
+			businessStalled, suspect = true, true
+		}
+		idle := time.Since(lastIO) > 3*time.Second
+		idle = idle && l.opening.Load() == 0 && !downloadPaused
 		if l.active.Load() == 0 || (!gone && (!suspect || idle)) {
 			if moved && !suspect {
 				healthyBurst = false // a future slowdown is a new episode
@@ -710,7 +751,7 @@ func (s *selector) watch() {
 		if weak == 1 {
 			trace("weak_window", l.kind, "")
 		}
-		if weak < 2 && budget == 0 {
+		if weak < 2 && budget == 0 && !downloadPaused {
 			if businessStalled {
 				first = s.firstH3Challenge(l, delivered)
 			}
@@ -725,7 +766,7 @@ func (s *selector) watch() {
 		if !businessStalled {
 			discardFirst()
 		}
-		bursty := delta >= 1<<20 && (waited || rateDropped || loss)
+		bursty := !businessStalled && delta >= 1<<20 && (waited || rateDropped || loss)
 		if bursty {
 			// A paced source can change rate in a single busy window. During
 			// backoff, confirm that the symptom persists before sampling loss.
@@ -774,7 +815,7 @@ func (s *selector) watch() {
 			}
 			reachable = s.checkStalledH3(l, delivered, first)
 			first = nil
-			if at.Sub(lastHeadOK) < 10*time.Minute && !gone {
+			if downloadPaused || at.Sub(lastHeadOK) < 10*time.Minute && !gone {
 				// Recheck reachability without another H2 handshake. A missing
 				// round trip still permits immediate fallback during backoff.
 				if <-reachable {
@@ -783,6 +824,13 @@ func (s *selector) watch() {
 					continue
 				}
 				reachable = nil
+				if downloadPaused {
+					if l.active.Load() == 0 || l.delivered.Load() != delivered {
+						continue
+					}
+					// A failed fallback dial must not strand the waiting reader.
+					checkPauseAt = time.Now().Add(10 * time.Second)
+				}
 			}
 		} else if !bursty {
 			go measureH3(bulk, capacityLimit)
