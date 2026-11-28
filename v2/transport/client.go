@@ -207,7 +207,7 @@ func (c *Client) acquire(business bool) (*transportLane, error) {
 	if business {
 		l.active.Add(1)
 		l.opening.Add(1)
-		l.business()
+		l.submit()
 	}
 	s.mu.Unlock()
 	if changed {
@@ -284,6 +284,7 @@ func dialAddress(ctx context.Context, c Config, kind string, peer netip.AddrPort
 		l.usable = func() bool { return q.Context().Err() == nil }
 		l.stats = func() uint64 { return q.ConnectionStats().BytesReceived }
 		l.srtt = func() time.Duration { return q.ConnectionStats().SmoothedRTT }
+		l.minRTT = func() time.Duration { return q.ConnectionStats().MinRTT }
 		l.packets = packets
 		export = q.ExportKeyingMaterial
 		l.h3 = (&http3.Transport{MaxResponseHeaderBytes: 262144, EnableDatagrams: true}).NewClientConn(q)
@@ -396,7 +397,7 @@ type stream struct {
 
 func (s *stream) Read(p []byte) (int, error) {
 	var start time.Time
-	if s.l.kind == "h3" && s.l.wake != nil {
+	if s.l.kind == "h3" {
 		start = time.Now()
 	}
 	n, e := s.in.Read(p)
@@ -419,7 +420,7 @@ func (s *stream) Read(p []byte) (int, error) {
 func (s *stream) Write(p []byte) (int, error) {
 	n, e := s.out.Write(p)
 	if n > 0 {
-		s.l.business()
+		s.l.submit()
 	}
 	return n, e
 }
@@ -512,7 +513,7 @@ func (a *Association) ReadPacket() ([]byte, error) {
 func (a *Association) WritePacket(p []byte) error {
 	e := a.a.WritePacket(p)
 	if e == nil {
-		a.l.business()
+		a.l.submit()
 		if labTrace && a.dns {
 			trace("dns_write", a.l.kind, "53")
 		}

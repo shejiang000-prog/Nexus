@@ -202,7 +202,23 @@ func TestReuseAuthenticatedH2WithoutReusingAuthorization(t *testing.T) {
 			if scenario == "idle" {
 				h3.active.Store(0)
 			} else if scenario == "expired" {
+				h3.opening.Store(0)
 				downloading.Store(true)
+				go func() {
+					tick := time.NewTicker(100 * time.Millisecond)
+					defer tick.Stop()
+					for {
+						select {
+						case <-ctx.Done():
+							return
+						case <-tick.C:
+							h3.delivered.Add(1000000)
+							h3.business()
+						}
+					}
+				}()
+			} else {
+				h3.submit() // a new CONNECT needs the path after the healthy check
 			}
 			select {
 			case <-s.events:

@@ -276,7 +276,11 @@ func TestAutoBlockedAfterHealthyProbe(t *testing.T) {
 				<-r.Context().Done()
 				return nil, r.Context().Err()
 			}
-			received.Add(32768)
+			if r.Method == http.MethodHead {
+				received.Add(128)
+			} else {
+				received.Add(32768)
+			}
 			return health(r)
 		}
 		h3.active.Store(1)
@@ -319,6 +323,7 @@ func TestAutoBlockedAfterHealthyProbe(t *testing.T) {
 		// The very next request stalls, within the previous prebuild's cooldown.
 		// It is still waiting for its CONNECT headers even if last I/O is old.
 		blocked.Store(true)
+		h3.submit()
 		time.Sleep(3 * time.Second)
 		if s.current() != h3 {
 			t.Fatal("unauthenticated H2 health selected")
@@ -375,6 +380,7 @@ func TestSlowDownloadAndIdleRecoveryOutsideAndroidVPN(t *testing.T) {
 			}
 		}
 		h3 := &transportLane{kind: "h3", health: "https://node.test/health.bin", stats: received.Load,
+			minRTT: func() time.Duration { return 5 * time.Millisecond }, srtt: func() time.Duration { return 60 * time.Millisecond },
 			close: func() { ended.Store(true) }, round: response(250 * time.Millisecond)}
 		h3.active.Store(1)
 		h3.last.Store(time.Now().UnixNano())
@@ -396,6 +402,7 @@ func TestSlowDownloadAndIdleRecoveryOutsideAndroidVPN(t *testing.T) {
 					return
 				case <-tick.C:
 					received.Add(1250) // 100 kbit/s of continuous download
+					h3.delivered.Add(1250)
 					h3.last.Store(time.Now().UnixNano())
 				}
 			}
@@ -450,8 +457,10 @@ func TestLateBusinessDuringMissingH3Headers(t *testing.T) {
 			defer cancel()
 			var gets, heads, h2Objects atomic.Int32
 			h3 := &transportLane{kind: "h3", health: "https://node.test/health",
-				srtt: func() time.Duration { return 50 * time.Millisecond }, close: func() {}}
+				minRTT: func() time.Duration { return 5 * time.Millisecond },
+				srtt:   func() time.Duration { return 50 * time.Millisecond }, close: func() {}}
 			h3.stats = func() uint64 { return 50000 + h3.delivered.Load() }
+			h3.delivered.Store(1) // a slow read before the first capacity sample
 			h3.round = func(r *http.Request) (*http.Response, error) {
 				if r.Method == http.MethodGet {
 					gets.Add(1)
@@ -729,8 +738,8 @@ func TestFastDownloadComparesUnloadedCarriers(t *testing.T) {
 			return nil, errors.New("busy")
 		}},
 			dial: func(context.Context, string) (*transportLane, error) { return fresh, nil }}
-		if slow, lossy := s.slowerOnFreshH3(h2); slow || lossy || calls.Load() != 2*(1+8) || !closed.Load() {
-			t.Fatal("healthy path downgraded or temporary carrier was left open")
+		if slow, healthy := s.slowerOnFreshH3(h2); slow || healthy || calls.Load() != 5 || !closed.Load() {
+			t.Fatal("expected an inconclusive comparison and a closed temporary carrier")
 		}
 	})
 }
@@ -751,9 +760,16 @@ func testAndroidSlow(t *testing.T, bytesPerTick uint64, bursty, loss bool) {
 			return &http.Response{StatusCode: 200, Header: http.Header{"Proxy-Authentication-Info": {"Nexus2"}}, Body: io.NopCloser(bytes.NewReader(make([]byte, 32768)))}
 		}
 		h3 := &transportLane{kind: "h3", health: "https://node.test/health.bin", stats: received.Load, close: func() {}}
-		objects := int32(1)
-		if bursty {
-			objects = 8
+		h3.minRTT = func() time.Duration { return 5 * time.Millisecond }
+		var firstHealthyBurst atomic.Int64
+		h3.srtt = func() time.Duration {
+			if n := firstHealthyBurst.Load(); n != 0 {
+				since := time.Since(time.Unix(0, n))
+				if since >= time.Second && since < 3*time.Second {
+					return 5 * time.Millisecond // normal business between two faults
+				}
+			}
+			return 50 * time.Millisecond
 		}
 		var heads atomic.Int32
 		h3.round = func(r *http.Request) (*http.Response, error) {
@@ -767,7 +783,7 @@ func testAndroidSlow(t *testing.T, bytesPerTick uint64, bursty, loss bool) {
 				res.Header.Set("Nexus-QUIC-Lost", strconv.FormatInt(n, 10))
 				return res, nil
 			}
-			if (checks.Add(1)-1)/objects == 1 {
+			if checks.Add(1) == 2 {
 				time.Sleep(time.Millisecond)
 			} else {
 				time.Sleep(5 * time.Millisecond)
@@ -785,18 +801,28 @@ func testAndroidSlow(t *testing.T, bytesPerTick uint64, bursty, loss bool) {
 				return h2, nil
 			}
 			epoch := fresh.Add(1)
+			if epoch == 2 && time.Since(time.Unix(0, firstHealthyBurst.Load())) < 3*time.Second {
+				t.Error("repeated capacity comparison before the new fault")
+			}
 			seen := 0
-			return &transportLane{kind: "h3", health: h3.health, close: func() {}, round: func(*http.Request) (*http.Response, error) {
-				checks.Add(1)
+			return &transportLane{kind: "h3", health: h3.health, close: func() {}, round: func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodGet {
+					checks.Add(1)
+				}
 				seen++
-				if epoch == 1 && seen > 1+int(objects) {
-					time.Sleep(time.Millisecond)
+				if epoch == 1 {
+					time.Sleep(500 * time.Microsecond)
 				} else {
 					time.Sleep(5 * time.Millisecond)
 				}
 				res := answer()
 				res.Header.Set("Nexus-QUIC-Sent", strconv.Itoa(100*seen))
-				if loss {
+				if epoch == 1 {
+					res.Header.Set("Nexus-QUIC-Lost", "0")
+					if req.Method == http.MethodHead {
+						firstHealthyBurst.Store(time.Now().UnixNano())
+					}
+				} else if loss {
 					res.Header.Set("Nexus-QUIC-Lost", strconv.Itoa(12*seen))
 				}
 				return res, nil
@@ -812,36 +838,55 @@ func testAndroidSlow(t *testing.T, bytesPerTick uint64, bursty, loss bool) {
 			defer out.Close()
 			go io.Copy(io.Discard, &stream{in: r, out: out, l: h3})
 		}
+		started := time.Now()
 		go func() {
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case <-time.After(100 * time.Millisecond):
-					received.Add(bytesPerTick)
+					n := bytesPerTick
+					if bursty && loss && time.Since(started) < 1500*time.Millisecond {
+						// Get a healthy capacity result before the lossy burst.
+						// A quick HEAD can still succeed through downlink loss.
+						n = 25000
+					}
+					received.Add(n)
 					if bursty {
 						if _, err := w.Write([]byte{1}); err != nil {
 							return
 						}
 					} else {
+						h3.delivered.Add(bytesPerTick)
 						h3.business()
 					}
 				}
 			}
 		}()
-		go s.watch()
+		done := make(chan struct{})
+		go func() { s.watch(); close(done) }()
+		timeout := 10 * time.Second
+		if !bursty {
+			timeout += 10 * time.Minute // the first pair of comparisons found a healthy path
+		}
 		select {
 		case kind := <-s.events:
-			if bursty && !loss || kind != "h2" || checks.Load() != 4*objects+fresh.Load() || checks.Load() != h2Checks.Load() {
-				t.Fatalf("switched to %s after %d H3 and %d H2 objects", kind, checks.Load(), h2Checks.Load())
+			wantObjects := int32(4)
+			if bursty {
+				wantObjects += 2 // healthy pair during warm-up
 			}
-		case <-time.After(10 * time.Second):
+			if bursty && (!loss || fresh.Load() != 2) || kind != "h2" || checks.Load() != wantObjects || checks.Load() != h2Checks.Load() {
+				t.Errorf("switched to %s after %d H3 and %d H2 objects, fresh H3 dials=%d", kind, checks.Load(), h2Checks.Load(), fresh.Load())
+			}
+		case <-time.After(timeout):
 			if !bursty || loss || checks.Load() != 0 || h2Checks.Load() != 0 || heads.Load() < 2 || heads.Load() > 5 {
 				t.Fatalf("H3 retained after %d/%d objects, bursty=%t loss=%t", checks.Load(), h2Checks.Load(), bursty, loss)
 			}
 		}
 		h3.active.Store(0)
 		time.Sleep(time.Second)
+		cancel()
+		<-done
 	})
 }
 
@@ -896,7 +941,8 @@ func TestFirstStalledWindowRacesAuthenticatedCarriers(t *testing.T) {
 			h3 := &transportLane{kind: "h3", health: "https://node.test/health", stats: func() uint64 { return 0 },
 				srtt: func() time.Duration { return tc.rtt }, close: func() {}}
 			h3.active.Store(1)
-			h3.business()
+			h3.opening.Store(1)
+			h3.submit()
 			h3.round = func(r *http.Request) (*http.Response, error) {
 				checks.Add(1)
 				end, _ := r.Context().Deadline()

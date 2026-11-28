@@ -23,6 +23,7 @@ type transportLane struct {
 	close        func()
 	stats        func() uint64
 	srtt         func() time.Duration
+	minRTT       func() time.Duration
 	packets      func() packetCounters
 	dead         <-chan struct{}
 	usable       func() bool
@@ -33,6 +34,7 @@ type transportLane struct {
 	wake         chan<- struct{}
 	stalledReads atomic.Uint64
 	delivered    atomic.Uint64
+	submitted    atomic.Uint64
 	last         atomic.Int64
 	ack          atomic.Bool
 	expiry       *atomic.Int64
@@ -63,6 +65,11 @@ func signal(wake chan<- struct{}) {
 func (l *transportLane) business() {
 	l.last.Store(time.Now().UnixNano())
 	signal(l.wake)
+}
+
+func (l *transportLane) submit() {
+	l.submitted.Add(1)
+	l.business()
 }
 
 func (s *selector) setRecoveryAllowed(allowed bool) {
@@ -171,7 +178,9 @@ func (s *selector) initial() (*transportLane, error) {
 
 // The controlled site serves a bounded zero-filled object independent of the target app.
 func (s *selector) capacity(l *transportLane) time.Duration {
-	return s.capacityBatch(l, 1, nil)
+	ctx, cancel := context.WithTimeout(s.ctx, 850*time.Millisecond)
+	defer cancel()
+	return s.capacityContext(ctx, l, nil, nil, 0)
 }
 
 type healthReply uint8
@@ -294,59 +303,52 @@ func (w *lossWindow) impaired(ctx context.Context, l *transportLane) bool {
 	return impaired
 }
 
-// Several equal, consecutive transfers put fast LAN measurements above coarse
-// clock resolution and average out the latency of a single lost packet.
-func (s *selector) capacityBatch(l *transportLane, count int, measured *packetCounters) time.Duration {
-	ctx, cancel := context.WithTimeout(s.ctx, 850*time.Millisecond)
-	defer cancel()
-	if count == 1 {
-		return s.capacityContext(ctx, l, measured, nil, 0)
-	}
-	start := time.Now()
-	for i := range count {
-		var snapshot *packetCounters
-		if i == count-1 {
-			snapshot = measured
-		}
-		if s.capacityContext(ctx, l, snapshot, nil, 0) == 0 {
-			return 0
-		}
-	}
-	return max(time.Since(start), time.Nanosecond)
-}
-
 // Compare equally loaded carriers. An idle H2 probe must not win solely
 // because the old H3 connection is already serving a saturated download.
-func (s *selector) slowerOnFreshH3(h2 *transportLane) (slow, lossy bool) {
+func (s *selector) slowerOnFreshH3(h2 *transportLane) (slow, healthy bool) {
 	h3, err := s.probeH3(s.ctx)
 	if err != nil {
 		return false, false
 	}
 	defer h3.close()
-	var lastLocal, lastRemote packetCounters
-	// Authenticate and warm both connections with the identical object.
-	for _, count := range [...]int{1, 8, 8} {
+	beforeLocal := h3.localCounters()
+	var beforeRemote packetCounters
+	var totalH3, totalH2 time.Duration
+	bothFast := true
+	for i := range 2 {
+		ctx, cancel := context.WithTimeout(s.ctx, 850*time.Millisecond)
 		var remote packetCounters
 		done := make(chan time.Duration, 1)
-		go func() { done <- s.capacityBatch(h3, count, &remote) }()
-		h2time := s.capacityBatch(h2, count, nil)
+		go func() { done <- s.capacityContext(ctx, h3, &remote, nil, 0) }()
+		h2time := s.capacityContext(ctx, h2, nil, nil, 0)
 		h3time := <-done
+		cancel()
 		if h2time == 0 || h3time == 0 {
 			return false, false
 		}
-		local := h3.localCounters()
-		if count > 1 {
-			// A saturated business connection may drop packets locally while
-			// concurrent UDP connections still make normal progress.
-			lossy = remote.impairedSince(lastRemote) || local.impairedSince(lastLocal)
-			// A whole batch inside a clock tick has no measured ratio.
-			if !lossy || h2time == time.Nanosecond || !slowAndroidSample(h3time, h2time) {
-				return false, lossy
-			}
+		if i == 0 {
+			beforeRemote = remote
 		}
-		lastLocal, lastRemote = local, remote
+		if h2time == time.Nanosecond {
+			h2time = 2 * time.Millisecond // below clock resolution, as in slowAndroidSample
+		}
+		totalH2 += h2time
+		totalH3 += h3time
+		bothFast = bothFast && h3time <= 2*h2time
 	}
-	return true, true
+	// GET response counters precede the body. Sample again once both
+	// objects have arrived so their packet losses are accounted for.
+	ctx, cancel := context.WithTimeout(s.ctx, 850*time.Millisecond)
+	defer cancel()
+	resp, err := h3.healthHead(ctx)
+	if err != nil || h3.accepted(resp) != nil {
+		return false, false
+	}
+	remote, local := responseCounters(resp), h3.localCounters()
+	lossy := remote.impairedSince(beforeRemote) || local.impairedSince(beforeLocal)
+	healthy = bothFast && beforeRemote.sent > 0 && remote.sent > beforeRemote.sent &&
+		remote.lost == beforeRemote.lost && local.lost == beforeLocal.lost
+	return lossy && totalH3 > 2*totalH2, healthy
 }
 
 func (s *selector) probeH3(parent context.Context) (*transportLane, error) {
@@ -508,14 +510,18 @@ func (s *selector) watch() {
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	var prev, previousStalls, previousDelivered uint64
+	var answered, previousSubmitted, peakRate uint64
+	var sampled, peakAt, nextCapacity, lastHeadOK, nextReview, lastBurst time.Time
+	var previousPackets packetCounters
 	lastProgress := time.Now()
 	var weak int
 	var observed *transportLane
 	var losses lossWindow
+	var healthyBurst bool
 	const firstRetry = 2 * time.Second
 	probeInterval := firstRetry
 	var compareRecovery *transportLane
-	var lastH2 time.Time
+	var lastH2, failedH2 time.Time
 	nextProbe := time.Now().Add(firstRetry)
 	// Only watch owns the pending dial. Cancel also closes a completed, unused handshake.
 	var pending <-chan *transportLane
@@ -583,11 +589,16 @@ func (s *selector) watch() {
 		if observed != l {
 			weak = 0
 			prev = 0
-			previousStalls = l.stalledReads.Load()
-			previousDelivered = l.delivered.Load()
+			previousStalls = 0
+			previousDelivered = 0
+			answered, previousSubmitted, peakRate = 0, 0, 0
+			sampled = time.Now().Add(-500 * time.Millisecond)
+			peakAt, nextCapacity, lastHeadOK, nextReview, lastBurst = time.Time{}, time.Time{}, time.Time{}, time.Time{}, time.Time{}
+			previousPackets = packetCounters{}
 			lastProgress = time.Now()
 			observed = l
 			losses = lossWindow{}
+			healthyBurst = false
 		}
 		if owner != l {
 			discard()
@@ -635,6 +646,14 @@ func (s *selector) watch() {
 		budget := l.challengeBudget()
 		businessStalled := (s.androidVPN || budget > 0) && delivered == previousDelivered && now-prev < 32768
 		bulk := delivered-previousDelivered >= 32768
+		moved := delivered != previousDelivered
+		at := time.Now()
+		rate := uint64(float64(delivered-previousDelivered) / max(at.Sub(sampled).Seconds(), 0.001))
+		rateDropped := peakRate >= 2<<20 && rate < peakRate/2 && at.Sub(peakAt) < 6*time.Second
+		if rate >= peakRate || at.Sub(peakAt) >= 6*time.Second {
+			peakRate, peakAt = rate, at
+		}
+		sampled = at
 		previousDelivered = delivered
 		delta := now - prev
 		prev = now
@@ -647,20 +666,38 @@ func (s *selector) watch() {
 			gone = true
 		default:
 		}
-		progress := delta > 32768
-		idle := time.Since(time.Unix(0, l.last.Load())) > 3*time.Second
-		if s.androidVPN {
-			// Sample application progress in half-second windows below 16 Mbit/s.
-			// QUIC totals include acknowledgements and retransmissions.
-			// A busy downstream can deliver bursts at high average speed while
-			// waiting for missing stream data. Compare paths when the application
-			// actually waited for data in both sampling windows.
-			stalls := l.stalledReads.Load()
-			progress = delta >= 1<<20 && stalls == previousStalls
-			previousStalls = stalls
-			idle = idle && l.opening.Load() == 0
+		submitted := l.submitted.Load()
+		if moved || delta != 0 && l.opening.Load() == 0 {
+			// Established uploads normally receive QUIC ACKs without any
+			// application response. A pending CONNECT still needs its reply.
+			answered = submitted
 		}
-		if l.active.Load() == 0 || (!gone && (progress || idle)) {
+		packets := l.localCounters()
+		loss := packets.impairedSince(previousPackets)
+		previousPackets = packets
+		var inflated bool
+		if l.minRTT != nil {
+			minimum := l.minRTT()
+			inflated = minimum > 0 && l.srtt() > max(2*minimum, minimum+20*time.Millisecond)
+		}
+		stalls := l.stalledReads.Load()
+		waited := stalls != previousStalls
+		previousStalls = stalls
+		waiting := l.opening.Load() > 0 || previousSubmitted > answered && delta == 0
+		previousSubmitted = submitted
+		// Delivered bytes are demand, not a capacity estimate. A low stable
+		// rate (including a source that paces each read) needs no probes.
+		suspect := waiting && !moved || moved && (rateDropped || loss || inflated)
+		if businessStalled && at.Sub(lastHeadOK) < 5*time.Second &&
+			(submitted == answered || at.Sub(lastProgress) < 500*time.Millisecond) {
+			suspect = false
+		}
+		idle := time.Since(time.Unix(0, l.last.Load())) > 3*time.Second
+		idle = idle && l.opening.Load() == 0
+		if l.active.Load() == 0 || (!gone && (!suspect || idle)) {
+			if moved && !suspect {
+				healthyBurst = false // a future slowdown is a new episode
+			}
 			discard()
 			discardFirst()
 			if l.active.Load() == 0 || idle {
@@ -677,7 +714,7 @@ func (s *selector) watch() {
 			if businessStalled {
 				first = s.firstH3Challenge(l, delivered)
 			}
-			if standby == nil && delta == 0 && time.Since(lastH2) >= 10*time.Second {
+			if standby == nil && delta == 0 && time.Since(lastH2) >= 10*time.Second && at.Sub(lastHeadOK) >= 10*time.Minute {
 				lastH2 = time.Now()
 				pending, abandon = s.prebuildH2()
 				owner = l
@@ -688,8 +725,30 @@ func (s *selector) watch() {
 		if !businessStalled {
 			discardFirst()
 		}
-		bursty := s.androidVPN && delta >= 1<<20
-		if bursty && !losses.impaired(s.ctx, l) {
+		bursty := delta >= 1<<20 && (waited || rateDropped || loss)
+		if bursty {
+			// A paced source can change rate in a single busy window. During
+			// backoff, confirm that the symptom persists before sampling loss.
+			sustained := at.Sub(lastBurst) <= 750*time.Millisecond
+			lastBurst = at
+			if at.Before(nextCapacity) && (healthyBurst || !loss && !sustained) || !losses.impaired(s.ctx, l) {
+				continue
+			}
+		} else if !businessStalled && at.Before(nextCapacity) {
+			// A fresh slowdown during capacity backoff gets a cheap round
+			// trip. An application-imposed rate change will still answer fast.
+			if at.Before(nextReview) || budget == 0 {
+				continue
+			}
+			nextReview = at.Add(15 * time.Second)
+			start := time.Now()
+			limit := max(20*time.Millisecond, 4*l.srtt())
+			if authenticatedHead(s.ctx, l, budget) && time.Since(start) <= limit && !loss {
+				continue
+			}
+			nextCapacity = time.Time{}
+		}
+		if !businessStalled && !gone && standby == nil && pending == nil && time.Since(failedH2) < 10*time.Second {
 			continue
 		}
 		sample := make(chan time.Duration, 1)
@@ -715,6 +774,16 @@ func (s *selector) watch() {
 			}
 			reachable = s.checkStalledH3(l, delivered, first)
 			first = nil
+			if at.Sub(lastHeadOK) < 10*time.Minute && !gone {
+				// Recheck reachability without another H2 handshake. A missing
+				// round trip still permits immediate fallback during backoff.
+				if <-reachable {
+					answered = submitted
+					lastHeadOK = time.Now()
+					continue
+				}
+				reachable = nil
+			}
 		} else if !bursty {
 			go measureH3(bulk, capacityLimit)
 		}
@@ -726,23 +795,20 @@ func (s *selector) watch() {
 		} else if pending != nil {
 			alt = <-pending
 			discard()
-		} else if businessStalled || s.androidVPN || time.Since(lastH2) >= 10*time.Second || gone {
-			// The speculative dial cooldown must not delay a stalled application.
+		} else {
 			lastH2 = time.Now()
 			ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
 			alt, _ = s.dial(ctx, "h2")
 			cancel()
 		}
 		if alt == nil {
+			failedH2 = time.Now()
 			continue
 		}
-		var degraded bool
+		var degraded, healthyCapacity bool
 		if bursty {
-			var lossy bool
-			degraded, lossy = s.slowerOnFreshH3(alt)
-			if !lossy {
-				losses.next = time.Now().Add(3 * time.Second)
-			}
+			degraded, healthyCapacity = s.slowerOnFreshH3(alt)
+			healthyBurst = healthyCapacity
 		} else if !businessStalled {
 			h2time := s.capacity(alt)
 			h3time := <-sample
@@ -790,13 +856,22 @@ func (s *selector) watch() {
 					first = nil
 				}
 			}
+			healthyCapacity = h2time > 0 && h3time > 0 && !degraded
 		}
 		keep := s.androidVPN && alt.ack.Load()
 		if businessStalled {
 			verified := authenticatedHead(s.ctx, alt, 2*time.Second)
 			keep = verified
 			responsive := reachable != nil && <-reachable
+			if responsive {
+				answered = submitted
+				lastHeadOK = time.Now()
+			}
 			degraded = verified && !responsive && l.active.Load() > 0 && l.delivered.Load() == delivered
+		}
+		if healthyCapacity {
+			nextCapacity = time.Now().Add(10 * time.Minute)
+			peakRate, peakAt = rate, at
 		}
 		if degraded {
 			if labTrace {
