@@ -62,10 +62,11 @@ Var Ticket
   MessageBox MB_OK|MB_ICONSTOP "${text}" /SD IDOK
   Abort
 !macroend
+; Console helpers (PowerShell, the TUN service tool) run without a window.
+; nsExec pushes the exit code, or "error" when the program cannot start.
 !macro Run program args fail
-  ClearErrors
-  ExecWait '"${program}" ${args}' $0
-  IfErrors ${fail}
+  nsExec::Exec '"${program}" ${args}'
+  Pop $0
   StrCmp $0 0 +2
     Goto ${fail}
 !macroend
