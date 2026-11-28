@@ -440,6 +440,74 @@ func TestHealthWithinOneClockTick(t *testing.T) {
 	})
 }
 
+func TestLateBusinessDuringMissingH3Headers(t *testing.T) {
+	for _, tc := range []struct {
+		resumed, slowerH2 bool
+		bytes             uint64
+	}{{false, false, 1}, {true, false, 1}, {true, false, 32768}, {true, true, 32768}} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var gets, heads, h2Objects atomic.Int32
+			h3 := &transportLane{kind: "h3", health: "https://node.test/health",
+				srtt: func() time.Duration { return 50 * time.Millisecond }, close: func() {}}
+			h3.stats = func() uint64 { return 50000 + h3.delivered.Load() }
+			h3.round = func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodGet {
+					gets.Add(1)
+				} else {
+					heads.Add(1)
+				}
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			h3.active.Store(1)
+			h3.business()
+			s := selector{ctx: ctx, lane: h3, androidVPN: true, events: make(chan string, 1)}
+			s.dial = func(context.Context, string) (*transportLane, error) {
+				return &transportLane{kind: "h2", health: h3.health, close: func() {}, usable: func() bool {
+					// Stop sampling after the standby decision for this request.
+					h3.active.Store(0)
+					return true
+				}, round: func(r *http.Request) (*http.Response, error) {
+					delay := 50 * time.Millisecond
+					if r.Method == http.MethodGet && h2Objects.Add(1) == 2 && tc.slowerH2 {
+						delay = 120 * time.Millisecond
+					}
+					time.Sleep(delay)
+					return &http.Response{StatusCode: 200, Header: http.Header{"Proxy-Authentication-Info": {"Nexus2"}}, Body: io.NopCloser(bytes.NewReader(make([]byte, 32768)))}, nil
+				}}, nil
+			}
+			done := make(chan struct{})
+			go func() { s.watch(); close(done) }()
+			time.Sleep(650 * time.Millisecond)
+			h3.delivered.Add(tc.bytes) // bytes delivered during the first GET
+			time.Sleep(300 * time.Millisecond)
+			if tc.resumed {
+				h3.delivered.Add(tc.bytes) // fresh business during confirmation
+			}
+			time.Sleep(155 * time.Millisecond)
+			if tc.bytes >= 32768 {
+				// Sustained delivery uses two capacity samples even when the
+				// health response is queued behind rate-limited business data.
+				// A 300ms H3 timeout proves four times 50ms, but not four
+				// times 120ms if H2 slowed in the second sample.
+				if (s.current() == h3) != tc.slowerH2 || gets.Load() != 2 || heads.Load() != 0 {
+					t.Fatalf("capacity comparison: selected %s after %d GET and %d HEAD", s.current().kind, gets.Load(), heads.Load())
+				}
+			} else {
+				if (s.current() == h3) != tc.resumed || gets.Load() != 1 || heads.Load() == 0 {
+					t.Fatalf("resumed=%t, selected %s after %d GET and %d HEAD", tc.resumed, s.current().kind, gets.Load(), heads.Load())
+				}
+			}
+			h3.active.Store(0)
+			cancel()
+			<-done
+			time.Sleep(time.Second) // allow the old bulk flow to drain
+		})
+	}
+}
+
 func TestSelection(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -500,15 +568,15 @@ func TestAndroidRecoveryActivityPowerAndBackoff(t *testing.T) {
 		}
 		c.SetRecoveryAllowed(true)
 		// Continuous demand makes each pending retry eligible.
-		for range 206 {
+		for range 94 {
 			l.business()
-			time.Sleep(5 * time.Second)
+			time.Sleep(250 * time.Millisecond)
 		}
-		if len(tries) != 6 {
+		if len(tries) != 4 {
 			t.Fatalf("dial count %d", len(tries))
 		}
 		previous := <-tries
-		for i, gap := range []time.Duration{60, 120, 240, 300, 300} {
+		for i, gap := range []time.Duration{4, 8, 8} {
 			current := <-tries
 			delta := current.Sub(previous)
 			previous = current
@@ -557,7 +625,7 @@ func TestRecoveryAllowsQUICRetransmission(t *testing.T) {
 				return nil, ctx.Err()
 			}
 		}}
-		if lane, ok := s.recoverH3(); lane != l || !ok || reads != 2 {
+		if lane, ok := s.recoverH3(nil); lane != l || !ok || reads != 2 {
 			t.Fatal("recovery abandoned a healthy H3 handshake")
 		}
 	})
@@ -775,4 +843,95 @@ func testAndroidSlow(t *testing.T, bytesPerTick uint64, bursty, loss bool) {
 		h3.active.Store(0)
 		time.Sleep(time.Second)
 	})
+}
+
+func TestFailoverInterruptsOnlyPendingConnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := &transportLane{kind: "h3", usable: func() bool { return true }}
+		old.openCtx, old.cancelOpens = context.WithCancel(t.Context())
+		client := Client{s: &selector{ctx: t.Context(), lane: old, events: make(chan string, 1)}}
+		var established context.Context
+		old.round = func(req *http.Request) (*http.Response, error) {
+			established = req.Context()
+			return &http.Response{StatusCode: 200, Header: http.Header{"Proxy-Authentication-Info": {"Nexus2"}}, Body: http.NoBody}, nil
+		}
+		stream, err := client.DialTCP(t.Context(), "destination.test:443", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.Close()
+		waiting := make(chan struct{})
+		old.round = func(req *http.Request) (*http.Response, error) {
+			close(waiting)
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		}
+		result := make(chan error, 1)
+		go func() {
+			_, err := client.DialTCP(t.Context(), "destination.test:443", []byte("initial"))
+			result <- err
+		}()
+		<-waiting
+		client.s.set(old, &transportLane{kind: "h2"})
+		var failure *Error
+		if err := <-result; !errors.As(err, &failure) || failure.Code != OutcomeUnknown {
+			t.Fatalf("pending CONNECT returned %v", err)
+		}
+		if err := established.Err(); err != nil || old.active.Load() != 1 {
+			t.Fatal("failover interrupted the established stream")
+		}
+	})
+}
+
+func TestFirstStalledWindowRacesAuthenticatedCarriers(t *testing.T) {
+	for _, tc := range []struct{ rtt, timeout time.Duration }{
+		{25 * time.Millisecond, 300 * time.Millisecond},
+		{180 * time.Millisecond, 540 * time.Millisecond},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			start := time.Now()
+			var checks atomic.Int32
+			h3 := &transportLane{kind: "h3", health: "https://node.test/health", stats: func() uint64 { return 0 },
+				srtt: func() time.Duration { return tc.rtt }, close: func() {}}
+			h3.active.Store(1)
+			h3.business()
+			h3.round = func(r *http.Request) (*http.Response, error) {
+				checks.Add(1)
+				end, _ := r.Context().Deadline()
+				if r.Method != http.MethodHead || time.Until(end) != tc.timeout {
+					t.Error("H3 did not use its measured RTT budget")
+				}
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			s := selector{ctx: ctx, lane: h3, events: make(chan string, 1)}
+			s.dial = func(_ context.Context, kind string) (*transportLane, error) {
+				if kind != "h2" || time.Since(start) != 500*time.Millisecond {
+					t.Error("fallback was not dialed in the first weak window")
+				}
+				time.Sleep(400 * time.Millisecond)
+				return &transportLane{kind: "h2", health: h3.health, close: func() {}, round: func(r *http.Request) (*http.Response, error) {
+					if r.Method != http.MethodHead || r.Header.Get("Proxy-Authorization") != "proof" {
+						t.Error("missing fresh H2 authorization")
+					}
+					time.Sleep(120 * time.Millisecond)
+					return &http.Response{StatusCode: 200, Header: http.Header{"Proxy-Authentication-Info": {"Nexus2"}}, Body: http.NoBody}, nil
+				}, proof: "proof"}, nil
+			}
+			done := make(chan struct{})
+			go func() { s.watch(); close(done) }()
+			select {
+			case kind := <-s.events:
+				if kind != "h2" || checks.Load() != 1 || time.Since(start) != 500*time.Millisecond+max(tc.timeout, 520*time.Millisecond) {
+					t.Fatal("selection waited for serial checks or skipped authentication")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("H2 was not selected")
+			}
+			cancel()
+			<-done
+		})
+	}
 }

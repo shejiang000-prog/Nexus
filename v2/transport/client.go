@@ -120,6 +120,10 @@ func start(parent context.Context, c Config, pin []byte) (*Client, error) {
 			trace("dial_ok", kind, "")
 			l.wake = s.wake
 			l.expiry = expiry
+			if kind == "h3" && s.mode == "auto" {
+				// Release pending CONNECT requests on failover while established flows drain.
+				l.openCtx, l.cancelOpens = context.WithCancel(context.Background())
+			}
 		}
 		return l, err
 	}
@@ -279,6 +283,7 @@ func dialAddress(ctx context.Context, c Config, kind string, peer netip.AddrPort
 		l.dead = q.Context().Done()
 		l.usable = func() bool { return q.Context().Err() == nil }
 		l.stats = func() uint64 { return q.ConnectionStats().BytesReceived }
+		l.srtt = func() time.Duration { return q.ConnectionStats().SmoothedRTT }
 		l.packets = packets
 		export = q.ExportKeyingMaterial
 		l.h3 = (&http3.Transport{MaxResponseHeaderBytes: 262144, EnableDatagrams: true}).NewClientConn(q)
@@ -399,8 +404,10 @@ func (s *stream) Read(p []byte) (int, error) {
 		s.out.CloseWithError(io.ErrClosedPipe)
 	}
 	if n > 0 {
+		if s.l.kind == "h3" {
+			s.l.delivered.Add(uint64(n))
+		}
 		if !start.IsZero() {
-			s.l.delivered.Add(1)
 			if time.Since(start) >= 10*time.Millisecond {
 				s.l.stalledReads.Add(1)
 			}
@@ -436,6 +443,10 @@ func (c *Client) DialTCP(ctx context.Context, target string, initial []byte) (io
 		trace("tcp_start", l.kind, port)
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	if l.openCtx != nil {
+		stop := context.AfterFunc(l.openCtx, cancel)
+		defer stop()
+	}
 	pr, pw := io.Pipe()
 	req := (&http.Request{Method: "CONNECT", Host: a, URL: &url.URL{Scheme: "https", Host: a}, Body: pr, ContentLength: -1}).WithContext(ctx)
 	l.headers(req)
@@ -488,8 +499,8 @@ type Association struct {
 func (a *Association) ReadPacket() ([]byte, error) {
 	p, e := a.a.ReadPacket()
 	if e == nil {
-		if a.l.kind == "h3" && a.l.wake != nil {
-			a.l.delivered.Add(1)
+		if a.l.kind == "h3" {
+			a.l.delivered.Add(uint64(max(1, len(p))))
 		}
 		a.l.business()
 		if labTrace && a.dns {
@@ -532,6 +543,10 @@ func (l *transportLane) openUDP(ctx context.Context, a string, business bool, fr
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	if business && l.openCtx != nil {
+		stop := context.AfterFunc(l.openCtx, cancel)
+		defer stop()
+	}
 	h, p, _ := net.SplitHostPort(a)
 	authority := l.authority
 	req, e := http.NewRequestWithContext(ctx, "CONNECT", "https://"+authority+udp.Path+url.PathEscape(h)+"/"+p+"/", nil)
@@ -561,11 +576,11 @@ func (l *transportLane) openUDP(ctx context.Context, a string, business bool, fr
 			s, e = l.h3.OpenRequestStream(ctx)
 			if e == nil {
 				closeStream = func() { s.CancelRead(0); s.Close() }
+				stop := context.AfterFunc(ctx, func() { s.CancelRead(0); s.CancelWrite(0) })
+				defer stop()
 				req.Proto = "connect-udp"
 				e = s.SendRequestHeader(req)
 				if e == nil && frame != nil {
-					stop := context.AfterFunc(ctx, func() { s.CancelRead(0); s.CancelWrite(0) })
-					defer stop()
 					trace("dns_first_submit", l.kind, p)
 					_, e = s.Write(frame)
 				}

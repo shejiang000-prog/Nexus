@@ -22,9 +22,12 @@ type transportLane struct {
 	round        func(*http.Request) (*http.Response, error)
 	close        func()
 	stats        func() uint64
+	srtt         func() time.Duration
 	packets      func() packetCounters
 	dead         <-chan struct{}
 	usable       func() bool
+	openCtx      context.Context
+	cancelOpens  context.CancelFunc
 	active       atomic.Int64
 	opening      atomic.Int64
 	wake         chan<- struct{}
@@ -82,6 +85,9 @@ func (s *selector) set(old, l *transportLane) bool {
 		return false
 	}
 	s.lane = l
+	if old.cancelOpens != nil {
+		old.cancelOpens()
+	}
 	trace("selected", l.kind, "")
 	s.mu.Unlock()
 	select {
@@ -176,16 +182,28 @@ const (
 	authenticatedReply
 )
 
-func (s *selector) capacityContext(ctx context.Context, l *transportLane, measured *packetCounters, reply *healthReply) time.Duration {
+func (s *selector) capacityContext(ctx context.Context, l *transportLane, measured *packetCounters, reply *healthReply, headerBudget time.Duration) time.Duration {
+	var headerTimer *time.Timer
 	if reply != nil {
 		*reply = inconclusiveReply
+	}
+	if headerBudget > 0 {
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		defer cancel(nil)
+		// Once headers arrive the body still gets its full capacity budget.
+		headerTimer = time.AfterFunc(headerBudget, func() { cancel(context.DeadlineExceeded) })
 	}
 	req, _ := http.NewRequestWithContext(ctx, "GET", l.health, nil)
 	l.healthHeaders(req)
 	start := time.Now()
 	resp, e := l.round(req)
+	if headerTimer != nil {
+		headerTimer.Stop()
+	}
 	if e != nil {
-		if reply != nil && s.ctx.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.Is(e, context.DeadlineExceeded) {
+		if reply != nil && s.ctx.Err() == nil && errors.Is(context.Cause(ctx), context.DeadlineExceeded) &&
+			(errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled)) {
 			*reply = noReplyBeforeDeadline
 		}
 		trace("health_no_headers", l.kind, "")
@@ -282,7 +300,7 @@ func (s *selector) capacityBatch(l *transportLane, count int, measured *packetCo
 	ctx, cancel := context.WithTimeout(s.ctx, 850*time.Millisecond)
 	defer cancel()
 	if count == 1 {
-		return s.capacityContext(ctx, l, measured, nil)
+		return s.capacityContext(ctx, l, measured, nil, 0)
 	}
 	start := time.Now()
 	for i := range count {
@@ -290,7 +308,7 @@ func (s *selector) capacityBatch(l *transportLane, count int, measured *packetCo
 		if i == count-1 {
 			snapshot = measured
 		}
-		if s.capacityContext(ctx, l, snapshot, nil) == 0 {
+		if s.capacityContext(ctx, l, snapshot, nil, 0) == 0 {
 			return 0
 		}
 	}
@@ -350,8 +368,8 @@ func authenticatedHead(parent context.Context, l *transportLane, timeout time.Du
 	return ok
 }
 
-// Start the first challenge in the first weak activity window. Its owner
-// cancels the request if business or lane changes before the second window.
+// Start the challenge while H2 is being prepared. Without an RTT sample it
+// can also be retained until the second weak window.
 type h3Challenge struct {
 	lane      *transportLane
 	delivered uint64
@@ -362,8 +380,41 @@ type h3Challenge struct {
 func (s *selector) firstH3Challenge(l *transportLane, delivered uint64) *h3Challenge {
 	ctx, cancel := context.WithCancel(s.ctx)
 	p := &h3Challenge{l, delivered, make(chan bool, 1), cancel}
-	go func() { p.answer <- authenticatedHead(ctx, l, 850*time.Millisecond) }()
+	go func() {
+		budget := l.challengeBudget()
+		if budget == 0 {
+			p.answer <- authenticatedHead(ctx, l, 850*time.Millisecond)
+			return
+		}
+		probe, done := context.WithTimeout(ctx, budget)
+		defer done()
+		resp, err := l.healthHead(probe)
+		// An immediate stream error cannot establish that the whole path died.
+		failed := resp == nil && errors.Is(probe.Err(), context.DeadlineExceeded)
+		select {
+		case <-l.dead:
+			failed = true
+		default:
+		}
+		if err == nil && (resp.StatusCode != http.StatusOK || l.accepted(resp) != nil) {
+			failed = true
+		}
+		if failed && resp == nil {
+			trace("h3_probe_timeout", l.kind, "")
+		}
+		p.answer <- !failed
+	}()
 	return p
+}
+
+// Before QUIC has an RTT sample, retain the conservative two-challenge decision.
+func (l *transportLane) challengeBudget() time.Duration {
+	if l.srtt != nil {
+		if rtt := l.srtt(); rtt > 0 {
+			return max(300*time.Millisecond, 3*rtt)
+		}
+	}
+	return 0
 }
 
 func (s *selector) checkStalledH3(l *transportLane, delivered uint64, first *h3Challenge) <-chan bool {
@@ -374,7 +425,7 @@ func (s *selector) checkStalledH3(l *transportLane, delivered uint64, first *h3C
 			defer first.cancel()
 			ok = <-first.answer
 		}
-		if !ok && l.active.Load() > 0 && l.delivered.Load() == delivered {
+		if !ok && l.challengeBudget() == 0 && l.active.Load() > 0 && l.delivered.Load() == delivered {
 			ok = authenticatedHead(s.ctx, l, 1700*time.Millisecond)
 		}
 		reachable <- ok
@@ -382,7 +433,7 @@ func (s *selector) checkStalledH3(l *transportLane, delivered uint64, first *h3C
 	return reachable
 }
 
-func (s *selector) recoverH3() (*transportLane, bool) {
+func (s *selector) recoverH3(compare *transportLane) (*transportLane, bool) {
 	s.recoveryMu.Lock()
 	if s.recoveryBlocked.Load() {
 		s.recoveryMu.Unlock()
@@ -408,7 +459,31 @@ func (s *selector) recoverH3() (*transportLane, bool) {
 	// Active H2 remains available while both full authenticated objects arrive.
 	check, done := context.WithTimeout(ctx, 5*time.Second)
 	defer done()
-	return q, s.capacityContext(check, q, nil, nil) > 0 && (!s.androidVPN || s.capacityContext(check, q, nil, nil) > 0) && check.Err() == nil
+	for range 2 {
+		var h2Sample chan time.Duration
+		h2ctx, stopH2 := context.WithCancel(check)
+		if compare != nil {
+			// A rate-limited H3 can answer both requests. Require its capacity
+			// to recover before moving new traffic back from the faster H2.
+			h2Sample = make(chan time.Duration, 1)
+			go func() { h2Sample <- s.capacityContext(h2ctx, compare, nil, nil, 0) }()
+		}
+		h3time := s.capacityContext(check, q, nil, nil, 0)
+		// An H2 object still pending when H3 finishes cannot win this comparison.
+		stopH2()
+		if h3time == 0 {
+			return q, false
+		}
+		if h2Sample != nil {
+			h2time := <-h2Sample
+			// 32 KiB in 16 ms already exceeds the weak-window rate. A warm
+			// sub-millisecond H2 must not defeat a healthy new H3 on a LAN.
+			if h3time > 16*time.Millisecond && slowAndroidSample(h3time, h2time) {
+				return q, false
+			}
+		}
+	}
+	return q, check.Err() == nil
 }
 
 func (s *selector) prebuildH2() (<-chan *transportLane, context.CancelFunc) {
@@ -434,12 +509,14 @@ func (s *selector) watch() {
 	defer tick.Stop()
 	var prev, previousStalls, previousDelivered uint64
 	lastProgress := time.Now()
-	var weak, success int
+	var weak int
 	var observed *transportLane
 	var losses lossWindow
-	probeInterval := 30 * time.Second
+	const firstRetry = 2 * time.Second
+	probeInterval := firstRetry
+	var compareRecovery *transportLane
 	var lastH2 time.Time
-	nextProbe := time.Now().Add(30 * time.Second)
+	nextProbe := time.Now().Add(firstRetry)
 	// Only watch owns the pending dial. Cancel also closes a completed, unused handshake.
 	var pending <-chan *transportLane
 	var abandon context.CancelFunc
@@ -474,7 +551,7 @@ func (s *selector) watch() {
 			last := time.Unix(0, l.last.Load())
 			sleep := l.active.Load() == 0 || l.opening.Load() == 0 && time.Since(last) > 3*time.Second
 			if l.kind == "h2" {
-				sleep = s.recoveryBlocked.Load() || time.Since(last) > 30*time.Second || nextProbe.After(last.Add(30*time.Second))
+				sleep = s.recoveryBlocked.Load() || last.Before(nextProbe) || time.Since(last) > time.Second
 			}
 			if sleep {
 				discard()
@@ -516,40 +593,48 @@ func (s *selector) watch() {
 			discard()
 		}
 		if l.kind == "h2" {
-			age := time.Since(time.Unix(0, l.last.Load()))
-			if time.Now().Before(nextProbe) || s.recoveryBlocked.Load() || (s.androidVPN && age > 30*time.Second) || (!s.androidVPN && (l.active.Load() == 0 || age > 3*time.Second)) {
+			if compareRecovery != l {
+				compareRecovery = nil
+			}
+			// Only business I/O after the deadline unlocks a recovery dial. An
+			// open, quiet stream (or a finished burst during backoff) sends nothing.
+			last := time.Unix(0, l.last.Load())
+			if s.recoveryBlocked.Load() || last.Before(nextProbe) || time.Since(last) > time.Second {
 				continue
 			}
+			started := time.Now()
 			trace("recovery_start", "h3", "")
-			q, ok := s.recoverH3()
+			q, ok := s.recoverH3(compareRecovery)
 			if ok && !s.recoveryBlocked.Load() {
 				trace("recovery_ok", "h3", "")
-				success++
-				if s.androidVPN || success == 2 {
-					if s.set(l, q) {
-						prev = q.stats()
-						lastProgress = time.Now()
-						weak, success = 0, 0
-						go s.retire(l)
-					}
-					continue
+				if s.set(l, q) {
+					prev = q.stats()
+					lastProgress = time.Now()
+					weak = 0
+					go s.retire(l)
 				}
-			} else {
-				trace("recovery_fail", "h3", "")
-				success = 0
-				if !s.recoveryBlocked.Load() {
-					probeInterval = min(5*time.Minute, 2*probeInterval)
-				}
+				continue
 			}
 			if q != nil {
 				q.close()
 			}
-			nextProbe = time.Now().Add(probeInterval)
+			trace("recovery_fail", "h3", "")
+			if !s.recoveryBlocked.Load() {
+				probeInterval = min(8*time.Second, 2*probeInterval)
+			}
+			// Include handshake time in the interval so a black hole does not
+			// add its full dial timeout to the next opportunity.
+			nextProbe = started.Add(probeInterval)
+			if finished := time.Now(); finished.After(nextProbe) {
+				nextProbe = finished
+			}
 			continue
 		}
 		now := l.stats()
 		delivered := l.delivered.Load()
-		businessStalled := s.androidVPN && delivered == previousDelivered && now-prev < 32768
+		budget := l.challengeBudget()
+		businessStalled := (s.androidVPN || budget > 0) && delivered == previousDelivered && now-prev < 32768
+		bulk := delivered-previousDelivered >= 32768
 		previousDelivered = delivered
 		delta := now - prev
 		prev = now
@@ -565,7 +650,7 @@ func (s *selector) watch() {
 		progress := delta > 32768
 		idle := time.Since(time.Unix(0, l.last.Load())) > 3*time.Second
 		if s.androidVPN {
-			// Two weak half-second windows trigger measurement below 16 Mbit/s.
+			// Sample application progress in half-second windows below 16 Mbit/s.
 			// QUIC totals include acknowledgements and retransmissions.
 			// A busy downstream can deliver bursts at high average speed while
 			// waiting for missing stream data. Compare paths when the application
@@ -585,7 +670,10 @@ func (s *selector) watch() {
 			continue
 		}
 		weak++
-		if weak < 2 {
+		if weak == 1 {
+			trace("weak_window", l.kind, "")
+		}
+		if weak < 2 && budget == 0 {
 			if businessStalled {
 				first = s.firstH3Challenge(l, delivered)
 			}
@@ -606,10 +694,17 @@ func (s *selector) watch() {
 		}
 		sample := make(chan time.Duration, 1)
 		var h3Reply healthReply
-		measureH3 := func() {
-			ctx, cancel := context.WithTimeout(s.ctx, 850*time.Millisecond)
+		capacityLimit := max(850*time.Millisecond, budget)
+		measureH3 := func(bulk bool, limit time.Duration) {
+			ctx, cancel := context.WithTimeout(s.ctx, limit)
 			defer cancel()
-			sample <- s.capacityContext(ctx, l, nil, &h3Reply)
+			headerBudget := budget
+			if bulk {
+				// A full health object's worth of business has reached the
+				// application. Measure throughput even if its response queues.
+				headerBudget = 0
+			}
+			sample <- s.capacityContext(ctx, l, nil, &h3Reply, headerBudget)
 		}
 		var reachable <-chan bool
 		if businessStalled {
@@ -621,7 +716,7 @@ func (s *selector) watch() {
 			reachable = s.checkStalledH3(l, delivered, first)
 			first = nil
 		} else if !bursty {
-			go measureH3()
+			go measureH3(bulk, capacityLimit)
 		}
 		var alt *transportLane
 		reused := standby != nil
@@ -631,9 +726,8 @@ func (s *selector) watch() {
 		} else if pending != nil {
 			alt = <-pending
 			discard()
-		} else if s.androidVPN || time.Since(lastH2) >= 10*time.Second || gone {
-			// On Android, cooldown applies to speculative dials. Two silent windows while
-			// an application needs the path must be able to recover immediately.
+		} else if businessStalled || s.androidVPN || time.Since(lastH2) >= 10*time.Second || gone {
+			// The speculative dial cooldown must not delay a stalled application.
 			lastH2 = time.Now()
 			ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
 			alt, _ = s.dial(ctx, "h2")
@@ -653,27 +747,46 @@ func (s *selector) watch() {
 			h2time := s.capacity(alt)
 			h3time := <-sample
 			degraded = h2time > 0 && (h3time == 0 || h3time > 4*h2time)
-			if s.androidVPN {
+			bulk = bulk || l.delivered.Load()-delivered >= 32768
+			expiredH3 := !bulk && budget > 0 && h3Reply == noReplyBeforeDeadline
+			if s.androidVPN || expiredH3 {
 				degraded = slowAndroidSample(h3time, h2time)
-				if degraded && !(h3time == 0 && l.stats() == now) {
-					go measureH3()
+				if degraded && !expiredH3 && !(h3time == 0 && l.stats() == now) {
+					limit := capacityLimit
+					if bulk && budget > 0 {
+						// Allow the same object four H2 transfer times plus an
+						// RTT of slack, with the usual H3 liveness floor.
+						limit = min(capacityLimit, max(budget, 4*h2time+budget/3))
+					}
+					go measureH3(bulk, limit)
 					h2time = s.capacity(alt)
 					h3time = <-sample
 					degraded = slowAndroidSample(h3time, h2time)
+					if bulk && budget > 0 && h3time == 0 {
+						// H2 may also have slowed during this comparison. The
+						// timeout only proves a ratio against the new H2 sample.
+						degraded = slowAndroidSample(limit, h2time)
+					}
 				}
-				// The previous window may contain the final business reply.
-				// If neither capacity sample finished and no further reply arrived,
-				// challenge the current H3 now, using this same verified H2.
-				if h2time == 0 && h3time == 0 && h3Reply != authenticatedReply && alt.ack.Load() && l.active.Load() > 0 && l.delivered.Load() == delivered {
+				// A missing round trip can outlast the last buffered business reply.
+				latest := l.delivered.Load()
+				if (h2time == 0 || expiredH3) && h3time == 0 && h3Reply != authenticatedReply && alt.ack.Load() && l.active.Load() > 0 && (latest == delivered || expiredH3) {
 					businessStalled = true
-					// A fresh authenticated GET which got no headers for its entire
-					// 850ms budget already supplied the first failed round trip.
-					if h3Reply != noReplyBeforeDeadline {
+					// Buffered business may arrive after a block. Challenge once
+					// after that delivery while H2 authenticates. Any further
+					// business during this decision keeps the active lane.
+					buffered := latest != delivered
+					delivered = latest
+					if h3Reply != noReplyBeforeDeadline || buffered {
 						first = s.firstH3Challenge(l, delivered)
 					} else {
 						trace("get_challenge_timeout", l.kind, "")
 					}
-					reachable = s.checkStalledH3(l, delivered, first)
+					if budget == 0 || first != nil {
+						reachable = s.checkStalledH3(l, delivered, first)
+					} else {
+						trace("h3_probe_timeout", l.kind, "")
+					}
 					first = nil
 				}
 			}
@@ -682,7 +795,7 @@ func (s *selector) watch() {
 		if businessStalled {
 			verified := authenticatedHead(s.ctx, alt, 2*time.Second)
 			keep = verified
-			responsive := <-reachable
+			responsive := reachable != nil && <-reachable
 			degraded = verified && !responsive && l.active.Load() > 0 && l.delivered.Load() == delivered
 		}
 		if degraded {
@@ -696,11 +809,10 @@ func (s *selector) watch() {
 			if !s.set(l, alt) {
 				continue
 			}
-			probeInterval = 30 * time.Second
+			probeInterval = firstRetry
+			compareRecovery = alt
 			nextProbe = time.Now().Add(probeInterval)
-			success = 0
-			// A late QUIC packet cannot revive two failed round trips. Preserve
-			// an old flow only if business data actually arrived during selection.
+			// A late QUIC packet alone cannot revive a failed round trip.
 			closeOld := silentForTwoWindows(l, now, lastProgress)
 			if businessStalled {
 				closeOld = l.delivered.Load() == delivered
