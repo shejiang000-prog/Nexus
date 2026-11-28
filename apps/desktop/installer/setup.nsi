@@ -3,7 +3,6 @@ RequestExecutionLevel user
 ManifestDPIAware true
 Name "Nexus"
 OutFile "{{out_file}}"
-Icon "{{installer_icon}}"
 SetCompressor /SOLID lzma
 AutoCloseWindow true
 ShowInstDetails nevershow
@@ -21,9 +20,33 @@ VIAddVersionKey "LegalCopyright" "Nexus contributors"
 !define Marker "Software\Nexus\DesktopInstaller"
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\NexusDesktop"
 !define WV "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
-LoadLanguageFile "${NSISDIR}\Contrib\Language files\SimpChinese.nlf"
-Page instfiles
-UninstPage instfiles
+!include MUI2.nsh
+!define MUI_ICON "{{installer_icon}}"
+!define MUI_UNICON "{{installer_icon}}"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "@WIZARD_BMP@"
+!define MUI_WELCOMEPAGE_TITLE "安装 Nexus"
+!define MUI_WELCOMEPAGE_TEXT "Nexus 会安装到这台电脑上。$\r$\n$\r$\n装好后，桌面和开始菜单里都能找到它。$\r$\n$\r$\n点「安装」开始。"
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW WelcomeShow
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_TITLE "Nexus 装好了"
+!define MUI_FINISHPAGE_TEXT "桌面和开始菜单里都有 Nexus 的图标。"
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "现在打开 Nexus"
+!define MUI_FINISHPAGE_RUN_FUNCTION OpenAfterSetup
+!define MUI_FINISHPAGE_NOREBOOTSUPPORT
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "SimpChinese"
+Function WelcomeShow
+  GetDlgItem $0 $HWNDPARENT 1
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:安装"
+FunctionEnd
+; The elevated worker cannot open Nexus as the signed-in user. Exit code 0
+; asks the user-level launcher to open it; 3 means installed, leave it closed.
+Function OpenAfterSetup
+  SetErrorLevel 0
+FunctionEnd
 Var OldVersion
 Var Prev
 Var Mutex
@@ -137,12 +160,17 @@ Var Ticket
     ${EndIf}
   !endif
   !if "${prefix}" == ""
+    ; The worker exits 0 when the user ticked "open Nexus", 3 when installed
+    ; without it (including silent runs). Open it as the signed-in user, and
+    ; always after an update.
+    StrCpy $3 0
+    ${If} $0 == 0
+      StrCpy $3 1
+    ${ElseIf} $0 == 3
+      StrCpy $0 0
+    ${EndIf}
     ${If} $0 == 0
       ClearErrors
-      ; Open Nexus as the signed-in user after an interactive install or an update.
-      StrCpy $3 1
-      IfSilent 0 +2
-        StrCpy $3 0
       ${GetOptions} $2 "/UPDATE" $4
       ${IfNot} ${Errors}
         StrCpy $3 1
@@ -150,7 +178,6 @@ Var Ticket
       ${If} $3 == 1
         Exec '"$INSTDIR\app\nexus-desktop.exe"'
       ${EndIf}
-      StrCpy $0 0
     ${EndIf}
   !endif
   SetErrorLevel $0
@@ -260,8 +287,8 @@ Section "Nexus"
   !insertmacro Run "$INSTDIR\app\nexus-tun-helper.exe" "--install-service" discard_new
   ClearErrors
   CreateShortcut "$SMPROGRAMS\Nexus.lnk" "$INSTDIR\app\nexus-desktop.exe"
-  ; Updates keep the user's choice if they removed the desktop shortcut.
-  ${If} $OldVersion == ""
+  ; Silent updates keep the user's choice if they removed the desktop shortcut.
+  ${IfNot} ${Silent}
     CreateShortcut "$DESKTOP\Nexus.lnk" "$INSTDIR\app\nexus-desktop.exe"
   ${EndIf}
   ; nexus:// links: one-click subscription import from websites
@@ -277,6 +304,7 @@ Section "Nexus"
   WriteRegStr HKLM "${Marker}" "Swapping" ""
   IfErrors undo_new
   RMDir /r "$Prev"
+  SetErrorLevel 3
   Goto done
   undo_new:
     !insertmacro Run "$INSTDIR\app\nexus-tun-helper.exe" "--remove-service" failed

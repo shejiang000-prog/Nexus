@@ -92,7 +92,8 @@ def build(payload, version, output, cache):
             setters.extend([f"""System::Call 'kernel32::SetEnvironmentVariableW(w "NEXUS_ACL{i}",w "{chunk}") i .r0'""",
                             "StrCmp $0 0 unsafe_dir"])
         command = "+".join(f"$$env:NEXUS_ACL{i}" for i in range(len(chunks)))
-        nsi.write_text(template.replace("@CHECK_ACL_ENV@", "\n  ".join(setters))
+        nsi.write_text(template.replace("@WIZARD_BMP@", str(DESKTOP / "installer/wizard.bmp"))
+                       .replace("@CHECK_ACL_ENV@", "\n  ".join(setters))
                        .replace("@CHECK_ACL_EXPR@", command), encoding="utf-8")
         overrides = {"version": version, "bundle": {"resources": resources,
                      "windows": {"nsis": {"template": str(nsi), "installerIcon": str(DESKTOP / "icons/icon.ico")}}}}
