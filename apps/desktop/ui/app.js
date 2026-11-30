@@ -16,8 +16,14 @@ function placePill(pill, target) {
 }
 
 const pages = [...document.querySelectorAll("main section")];
+const tabOrder = ["home", "nodes", "settings"];
+let shownTab = null;
 function navigate(focus) {
   const page = pages.find(section => "#" + section.id === location.hash) || pages[0];
+  // Tabs slide in from the side they sit on; sub-pages rise as before.
+  const tab = tabOrder.indexOf(page.id), from = tabOrder.indexOf(shownTab);
+  document.querySelector("main").dataset.dir = tab < 0 || from < 0 || tab === from ? "" : tab > from ? "next" : "prev";
+  shownTab = page.id;
   for (const section of pages) section.hidden = section !== page;
   let current = null;
   for (const link of document.querySelectorAll("nav a")) {
@@ -167,7 +173,9 @@ function render() {
   const selected = catalog.find(sub => sub.id === chosenSub);
   const node = selected?.nodes.find(item => item[0] === chosenNode);
   setText($("current-name"), fromSubscription ? (node ? node[1] : "选一个节点") : identity || !identityRead || active ? "私人节点" : "还没有节点");
-  setText($("current-from"), fromSubscription ? (node ? selected.name : loaded ? "点这里挑一个" : "")
+  const plan = fromSubscription && node ? allowance(selected) : null;
+  $("current-from").classList.toggle("warn", !!plan?.warn);
+  setText($("current-from"), fromSubscription ? (node ? [selected.name, ...(plan?.parts || [])].join(" · ") : loaded ? "点这里挑一个" : "")
     : identity || (active ? "正在加入…" : identityRead ? "点这里添加订阅，或粘贴朋友的邀请" : ""));
   showLatency($("current-latency"), fromSubscription ? latency.get(chosenSub + ":" + chosenNode) : latency.get("v2"));
   $("enrollment").hidden = !identityRead || !!identity;
@@ -427,6 +435,15 @@ function nodeControls() {
   setText($("selected-hint"), active ? "断开后才能换节点" : "");
 }
 
+/** What is left on a subscription and until when, for the connect page. */
+function allowance(sub) {
+  const parts = [];
+  let warn = false;
+  if (sub.remaining !== null && sub.remaining >= 0) { parts.push("剩余 " + formatBytes(sub.remaining)); warn ||= sub.remaining < 1024 ** 3; }
+  const left = sub.expire > 0 ? sub.expire * 1000 - Date.now() : null;
+  if (left !== null) { parts.push(left <= 0 ? "已到期" : Math.ceil(left / 864e5) + " 天后到期"); warn ||= left < 7 * 864e5; }
+  return {parts, warn};
+}
 function formatBytes(bytes) {
   const units = ["B", "KB", "MB", "GB", "TB", "PB"];
   let amount = bytes, index = 0;
