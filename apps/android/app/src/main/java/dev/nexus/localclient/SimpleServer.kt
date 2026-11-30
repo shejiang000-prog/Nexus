@@ -39,7 +39,7 @@ import org.json.JSONObject
 @Composable
 internal fun DeploymentDomain(domain:String, change:(String)->Unit, protocols:Set<String>, select:(Set<String>)->Unit, enabled:Boolean) {
     OutlinedTextField(domain,{change(it.trim().take(253))},Modifier.fillMaxWidth(),enabled=enabled,singleLine=true,
-        label={Text("域名（可选）")},supportingText={Text("留空部署 V2 和 Reality。填写域名后可同时部署 Hysteria2。")},shape=Shapes.control,
+        label={Text("域名（可选）")},supportingText={Text("填了域名会多装一个 Hysteria2")},shape=Shapes.control,
         colors=OutlinedTextFieldDefaults.colors(unfocusedBorderColor=MaterialTheme.colorScheme.outlineVariant,
             focusedBorderColor=MaterialTheme.colorScheme.primary,unfocusedContainerColor=MaterialTheme.colorScheme.background,
             focusedContainerColor=MaterialTheme.colorScheme.background))
@@ -106,19 +106,19 @@ internal fun SimpleServer(saved: (V2Node) -> Unit, advanced: () -> Unit) {
                             contentAlignment=androidx.compose.ui.Alignment.Center) { CompositionLocalProvider(LocalContentColor provides c.primary) { SectionIcon(2) } }
                         Column(Modifier.weight(1f)) {
                             Text("接入服务器",style=MaterialTheme.typography.titleLarge,fontWeight=androidx.compose.ui.text.font.FontWeight.Bold)
-                            Text("只用一次密码，之后在本机直接管理",color=c.onSurfaceVariant,fontSize=14.sp)
+                            Text("填上 IP 和 root 密码，剩下的交给 Nexus",color=c.onSurfaceVariant,fontSize=14.sp)
                         }
                     }
                     val field=OutlinedTextFieldDefaults.colors(unfocusedBorderColor=c.outlineVariant,focusedBorderColor=c.primary,
                         unfocusedContainerColor=c.background,focusedContainerColor=c.background)
                     OutlinedTextField(host,{ host=it.trim().take(64); changed=false },Modifier.fillMaxWidth(),enabled=!busy,singleLine=true,label={ Text("服务器 IP") },
-                        supportingText={ Text("SSH 端口默认 22。其他端口请填 IP:端口 或 [IPv6]:端口。") },
+                        supportingText={ Text("端口不是 22 就写 IP:端口") },
                         shape=Shapes.control,colors=field)
                     DeploymentDomain(domain,{domain=it},extraProtocols,{extraProtocols=it},!busy)
                     OutlinedTextField(password,{ password=it.take(512) },Modifier.fillMaxWidth(),enabled=!busy,singleLine=true,
-                        visualTransformation=PasswordVisualTransformation(),label={ Text("root 密码（仅用一次）") },
+                        visualTransformation=PasswordVisualTransformation(),label={ Text("root 密码") },
                         shape=Shapes.control,colors=field)
-                    Text("密码不会保存。App 会生成自己的管理密钥，以后用它登录。",color=c.onSurfaceVariant,fontSize=13.sp)
+                    Text("密码只用这一次，不会保存",color=c.onSurfaceVariant,fontSize=13.sp)
                 }
             }
             val ready=host.isNotBlank() && password.isNotEmpty() && !busy

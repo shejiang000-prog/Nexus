@@ -20,7 +20,7 @@ internal object SubscriptionRefresh {
     }
 
     /**
-     * Re-test every source whose last run is older than six hours, so 「自动选最快」 keeps working
+     * Re-test every source whose last run is older than six hours, so the speed labels stay fresh
      * without anyone opening the test panel. Called when the app comes to the foreground.
      */
     fun testStale(context: Context, now: Long = System.currentTimeMillis()) {

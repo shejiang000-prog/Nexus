@@ -106,3 +106,28 @@ internal fun SubscriptionOverview(sources: List<Subscription>, rows: List<NodeRo
         } }
     }
 }
+
+/** What a subscription needs the user to know on the connect page, or null when all is well. */
+internal fun subscriptionAlert(source: Subscription, store: Subscriptions, now: Long): String? {
+    val usage = source.allowance
+    val remaining = usage.remaining
+    val fraction = usage.total?.takeIf { it > 0 }?.let { total -> remaining?.toDouble()?.div(total) }
+    val left = usage.expires?.let { it * 1000 - now }
+    return when {
+        left != null && left <= 0 -> "${source.label} 已到期"
+        remaining != null && (remaining < (1L shl 30) || fraction != null && fraction < 0.1) -> "${source.label} 只剩 ${bytes(remaining)} 流量"
+        left != null && left < 7L * 86400000 -> "${source.label} ${(left + 86399999) / 86400000} 天后到期"
+        store.appearance.getString("error/" + source.id, null) != null -> "${source.label} 更新失败，节点可能不是最新的"
+        else -> null
+    }
+}
+
+/** One short line per subscription that needs attention; nothing when every subscription is fine. */
+@Composable
+internal fun SubscriptionAlerts(sources: List<Subscription>, store: Subscriptions, now: Long, open: () -> Unit) {
+    val alerts = sources.mapNotNull { subscriptionAlert(it, store, now) }
+    if (alerts.isEmpty()) return
+    Column(Modifier.fillMaxWidth().clickable(onClickLabel = "查看节点", onClick = open), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        alerts.forEach { Notice(it, true) }
+    }
+}

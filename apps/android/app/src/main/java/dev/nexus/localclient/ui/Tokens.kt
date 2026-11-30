@@ -67,11 +67,11 @@ internal object Space {
 
 /** Corner radii. */
 internal object Radius {
-    val xs = 8.dp
-    val sm = 12.dp
-    val md = 16.dp
-    val lg = 18.dp
-    val xl = 24.dp
+    val xs = 10.dp
+    val sm = 14.dp
+    val md = 22.dp
+    val lg = 24.dp
+    val xl = 30.dp
 }
 
 /** Shapes built from [Radius]. */
@@ -90,8 +90,8 @@ internal object Sizes {
     val buttonHeight = 50.dp
     val compactHeight = 40.dp
     /** The connection dial and its centre button. */
-    val dial = 188.dp
-    val dialCore = 100.dp
+    val dial = 148.dp
+    val dialCore = 80.dp
     /** Height of segmented controls. */
     val segment = 40.dp
     val icon = 22.dp

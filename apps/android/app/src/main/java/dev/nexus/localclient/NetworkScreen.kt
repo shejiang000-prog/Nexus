@@ -107,16 +107,13 @@ fun NetworkScreen(tunnel: TunnelState, bypass: Boolean, changeMode: (Boolean) ->
     BackHandler(onBack = close)
     val theme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
-        Text("出口与诊断", style = MaterialTheme.typography.headlineMedium)
-        SectionLabel("分流模式")
-        ModeSwitch(bypass, changeMode)
         if (v2Key != null) {
             SectionLabel("V2 节点设置")
             val scopeLabel = if (apps.isEmpty()) "全设备都走代理" else "只有选中的 ${apps.size} 个应用走代理"
             ListRow("应用范围", if (tunnel.active) "$scopeLabel · 断开后可修改" else scopeLabel,
                 enabled = !tunnel.active) { pickApps = true }
         }
-        SectionLabel("检测")
+        if (v2Key != null) SectionLabel("检测") else Spacer(Modifier.height(8.dp))
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             PrimaryAction(enabled = !busy && (v2Key != null || subscription), modifier = Modifier.fillMaxWidth(), onClick = { diagnose(false) }) {
                 Text("检测 DNS 和网页") }

@@ -1,5 +1,7 @@
 package dev.nexus.localclient
 
+import androidx.compose.foundation.shape.CircleShape
+
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -35,9 +37,11 @@ internal suspend fun frameProgress(ms:Int, update:(Float)->Unit) {
 
 /** Shrinks slightly while pressed so a tap answers before the action finishes. */
 @Composable
-internal fun Modifier.pressScale(interaction:InteractionSource,pressed:Float=.97f):Modifier {
+internal fun Modifier.pressScale(interaction:InteractionSource,pressed:Float=.95f):Modifier {
     val down by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if(down && LocalMotion.current) pressed else 1f,motionSpring(Spring.StiffnessMedium),label="按压缩放")
+    // Sinks quickly under the finger, then springs back past full size for a soft bounce.
+    val scale by animateFloatAsState(if(down && LocalMotion.current) pressed else 1f,
+        if(down) motionSpring(Spring.StiffnessHigh,1f) else motionSpring(Spring.StiffnessMediumLow,.38f),label="按压缩放")
     return graphicsLayer { scaleX=scale;scaleY=scale }
 }
 
@@ -46,7 +50,7 @@ internal fun Modifier.pressScale(interaction:InteractionSource,pressed:Float=.97
 internal fun NexusCard(modifier:Modifier=Modifier,onClick:(()->Unit)?=null,onClickLabel:String?=null,
                        color:Color=MaterialTheme.colorScheme.surface,content:@Composable ColumnScope.()->Unit) {
     val interaction=remember { MutableInteractionSource() }
-    Surface(modifier.then(if(onClick!=null) Modifier.pressScale(interaction,.985f) else Modifier),shape=Shapes.card,color=color,
+    Surface(modifier.then(if(onClick!=null) Modifier.pressScale(interaction,.965f) else Modifier),shape=Shapes.card,color=color,
         border=BorderStroke(Sizes.hairline,palette.line)) {
         Column(if(onClick==null) Modifier else Modifier.clickable(interaction,LocalIndication.current,role=Role.Button,
             onClickLabel=onClickLabel,onClick=onClick),content=content)
@@ -79,7 +83,7 @@ internal fun SecondaryAction(onClick:()->Unit,modifier:Modifier=Modifier,enabled
 
 /** A small pill action for page headers, where a full-width primary button would dominate. */
 @Composable
-internal fun CompactAction(onClick:()->Unit,modifier:Modifier=Modifier,enabled:Boolean=true,filled:Boolean=true,content:@Composable RowScope.()->Unit) {
+internal fun CompactAction(onClick:()->Unit,modifier:Modifier=Modifier,enabled:Boolean=true,filled:Boolean=true,icon:Glyph?=Glyph.Plus,content:@Composable RowScope.()->Unit) {
     val c=MaterialTheme.colorScheme
     val p=palette
     val interaction=remember { MutableInteractionSource() }
@@ -87,10 +91,9 @@ internal fun CompactAction(onClick:()->Unit,modifier:Modifier=Modifier,enabled:B
         disabledContainerColor=c.surfaceVariant,disabledContentColor=c.onSurfaceVariant)
         else ButtonDefaults.buttonColors(containerColor=c.surfaceVariant,contentColor=c.onSurface,
         disabledContainerColor=c.surfaceVariant,disabledContentColor=c.onSurfaceVariant)
-    Button(onClick,modifier.heightIn(min=Sizes.compactHeight).pressScale(interaction,.95f),enabled=enabled,shape=Shapes.pill,colors=colors,
-        interactionSource=interaction,contentPadding=PaddingValues(start=14.dp,end=Space.lg)) {
-        GlyphIcon(Glyph.Plus,size=14.dp)
-        Spacer(Modifier.width(6.dp))
+    Button(onClick,modifier.heightIn(min=Sizes.compactHeight).pressScale(interaction,.9f),enabled=enabled,shape=Shapes.pill,colors=colors,
+        interactionSource=interaction,contentPadding=PaddingValues(start=if(icon!=null) 14.dp else Space.lg,end=Space.lg)) {
+        if(icon!=null) { GlyphIcon(icon,size=14.dp); Spacer(Modifier.width(6.dp)) }
         ProvideTextStyle(MaterialTheme.typography.labelLarge.copy(fontSize=15.sp)) { content() }
     }
 }
@@ -146,6 +149,13 @@ internal fun ActionRow(title:String,detail:String,index:Int,click:(()->Unit)?) {
     }
 }
 
+/** The flag emoji for a two-letter region code, when this phone's font can draw it. */
+internal fun regionFlag(code:String):String? {
+    if(!code.matches(Regex("[A-Z]{2}"))) return null
+    val flag=String(code.map { Character.toChars(0x1F1E6+(it-'A')) }.flatMap { it.toList() }.toCharArray())
+    return flag.takeIf { android.graphics.Paint().hasGlyph(it) }
+}
+
 private fun regionBadge(region:String):String {
     val codes=region.codePoints().toArray()
     if(codes.size==2 && codes.all {it in 0x1F1E6..0x1F1FF})return codes.map { ('A'.code+it-0x1F1E6).toChar() }.joinToString("")
@@ -168,28 +178,35 @@ internal fun GroupPlace.shape():RoundedCornerShape { val r=Radius.lg; return whe
 internal fun RegionBadge(region:String,private:Boolean=false) {
     val c=MaterialTheme.colorScheme
     val text=regionBadge(region)
-    Box(Modifier.size(Sizes.badge).background(if(private)signalSoft else c.surfaceVariant,Shapes.chip),contentAlignment=Alignment.Center){
+    val flag=remember(text) { regionFlag(text) }
+    Box(Modifier.size(Sizes.badge).background(if(private)signalSoft else c.surfaceVariant,CircleShape),contentAlignment=Alignment.Center){
         // A node without a known region shows the brand mark rather than a lone dot.
         if(text=="·") Mark(Modifier.size(18.dp),c.outline)
+        else if(flag!=null) Text(flag,fontSize=20.sp)
         else Text(text,style=numberStyle.copy(fontSize=14.sp),fontWeight=FontWeight.Bold,color=if(private)c.primary else c.onSurface) }
 }
 
 /** Latency colour bands shared by the meter and the node details. */
 @Composable
 internal fun latencyTone(latency:Long?):Color { val c=MaterialTheme.colorScheme; return when {
-    latency==null->c.onSurfaceVariant; latency<350->c.primary; latency<800->signalAmber; else->c.onSurfaceVariant } }
+    latency==null->c.onSurfaceVariant; latency<FAST_MS->c.primary; latency<SLOW_MS->signalAmber; else->c.onSurfaceVariant } }
+
+// Thresholds for a real request through the node (TLS and one page), not a bare ping.
+internal const val FAST_MS = 600L
+internal const val SLOW_MS = 1200L
+internal fun latencyWord(latency:Long) = when { latency<FAST_MS->"快"; latency<SLOW_MS->"一般"; else->"慢" }
 
 @Composable
-internal fun LatencyMeter(latency:Long?,testing:Boolean=false) {
+internal fun LatencyMeter(latency:Long?,testing:Boolean=false,failed:Boolean=false) {
     val c=MaterialTheme.colorScheme
     val good=signal
     val fair=signalAmber
     // -1 is "testing", -2 is "untested"; each state keeps its own value while it fades out.
     val motion=LocalMotion.current
-    AnimatedContent(if(testing) -1L else latency ?: -2L,transitionSpec={ fadeThrough(motion) },contentAlignment=Alignment.CenterEnd,label="延迟") { shown ->
+    AnimatedContent(if(testing) -1L else latency ?: if(failed) -3L else -2L,transitionSpec={ fadeThrough(motion) },contentAlignment=Alignment.CenterEnd,label="延迟") { shown ->
         val latency=shown.takeIf { it>=0 }
-        val bars=when { latency==null->0;latency<150->4;latency<350->3;latency<800->2;else->1 }
-        val tint=when { latency==null->c.outlineVariant;latency<350->good;latency<800->fair;else->c.onSurfaceVariant }
+        val bars=when { latency==null->0;latency<FAST_MS/2->4;latency<FAST_MS->3;latency<SLOW_MS->2;else->1 }
+        val tint=when { latency==null->c.outlineVariant;latency<FAST_MS->good;latency<SLOW_MS->fair;else->c.onSurfaceVariant }
         if(shown==-1L) Text("测试中",Modifier.widthIn(min=56.dp).shimmer(Shapes.pill).padding(horizontal=Space.sm,vertical=Space.xxs),
             style=MaterialTheme.typography.labelMedium,color=c.onSurfaceVariant,textAlign=TextAlign.Center)
         else Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(Space.sm)) {
@@ -199,15 +216,19 @@ internal fun LatencyMeter(latency:Long?,testing:Boolean=false) {
                 drawRoundRect(if(i<bars)tint else c.outlineVariant,Offset(i*w+w*.15f,size.height-h),androidx.compose.ui.geometry.Size(w*.7f,h),
                     androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
             } }
-            Text(if(latency==null)"未测" else "$latency ms",Modifier.widthIn(min=if(latency==null) 0.dp else 52.dp),style=numberStyle.copy(fontSize=14.sp),
-                fontWeight=FontWeight.SemiBold,color=latencyTone(latency),textAlign=TextAlign.End)
+            if(shown==-3L) Text("不通",style=MaterialTheme.typography.labelLarge,fontWeight=FontWeight.SemiBold,color=c.error)
+            else if(latency==null) Text("未测",style=numberStyle.copy(fontSize=14.sp),fontWeight=FontWeight.SemiBold,color=latencyTone(null))
+            else Column(Modifier.widthIn(min=44.dp),horizontalAlignment=Alignment.End) {
+                Text(latencyWord(latency),style=MaterialTheme.typography.labelLarge,fontWeight=FontWeight.SemiBold,color=latencyTone(latency))
+                Text("$latency ms",style=numberStyle.copy(fontSize=11.sp,lineHeight=13.sp),color=c.onSurfaceVariant)
+            }
         }
     }
 }
 
 @Composable
 internal fun SignalNode(region:String,name:String,detail:String,latency:Long?,selected:Boolean,info:String,
-                        onDetails:()->Unit,onSelect:(()->Unit)?,place:GroupPlace=GroupPlace.Single,testing:Boolean=false) {
+                        onDetails:()->Unit,onSelect:(()->Unit)?,place:GroupPlace=GroupPlace.Single,testing:Boolean=false,failed:Boolean=false) {
     val c=MaterialTheme.colorScheme
     val p=palette
     val tint by animateColorAsState(if(selected) p.signalSoft.copy(alpha=p.signalSoft.alpha*.55f) else Color.Transparent,motionTween(Motion.standard),label="选中底色")
@@ -221,7 +242,7 @@ internal fun SignalNode(region:String,name:String,detail:String,latency:Long?,se
                 Text(detail,color=c.onSurfaceVariant,style=MaterialTheme.typography.detail,maxLines=if(region=="V2") 2 else 1)
                 if(info.isNotBlank()) Text(info,color=signalAmber,style=MaterialTheme.typography.bodySmall)
             }
-            LatencyMeter(latency,testing)
+            LatencyMeter(latency,testing,failed)
             if(onSelect!=null || selected) Box(Modifier.size(44.dp).then(if(onSelect!=null)Modifier.clickable(role=Role.Button,onClick=onSelect)
                 .semantics {contentDescription="使用此节点"} else Modifier),contentAlignment=Alignment.Center){
                 SelectionDot(selected)
@@ -235,7 +256,7 @@ internal fun SignalNode(region:String,name:String,detail:String,latency:Long?,se
 internal fun SelectionDot(selected:Boolean) {
     val c=MaterialTheme.colorScheme
     val p=palette
-    val fill by animateFloatAsState(if(selected) 1f else 0f,motionSpring(Spring.StiffnessMedium),label="选中")
+    val fill by animateFloatAsState(if(selected) 1f else 0f,motionSpring(Spring.StiffnessMediumLow,.4f),label="选中")
     Canvas(Modifier.size(24.dp)) {
         val r=size.minDimension/2
         val shown=fill.coerceIn(0f,1f)
@@ -298,7 +319,7 @@ internal fun SimpleDocument(lines:List<String>) {
 
 /** The connection page's current-node card: the whole card opens the node list. */
 @Composable
-internal fun CurrentNode(region:String,name:String,detail:String,latency:Long?,private:Boolean,open:()->Unit) {
+internal fun CurrentNode(region:String,name:String,detail:String,latency:Long?,private:Boolean,open:()->Unit,failed:Boolean=false) {
     val c=MaterialTheme.colorScheme
     NexusCard(onClick=open,onClickLabel="切换节点") {
         Row(Modifier.fillMaxWidth().padding(horizontal=Space.md,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(Space.md)) {
@@ -307,7 +328,7 @@ internal fun CurrentNode(region:String,name:String,detail:String,latency:Long?,p
                 Text(name,style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
                 if(detail.isNotEmpty()) Text(detail,color=c.onSurfaceVariant,style=MaterialTheme.typography.detail,maxLines=if(region=="V2") 2 else 1)
             }
-            if(region!="V2") LatencyMeter(latency)
+            if(region!="V2") LatencyMeter(latency,failed=failed)
             GlyphIcon(Glyph.Chevron,size=18.dp,tint=c.outline)
         }
     }

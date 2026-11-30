@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -27,6 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -212,9 +215,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
     }
     val revision by SubscriptionRefresh.revision.collectAsState()
     LaunchedEffect(revision) { sources = withContext(Dispatchers.IO) { store.all() } }
-    LaunchedEffect(manageSource,sources) {
-        sources.firstOrNull { it.id==manageSource }?.let { editSource=it;onManageOpened() }
-    }
+    LaunchedEffect(manageSource) { if (manageSource != null) onManageOpened() }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             adding = false
@@ -242,7 +243,13 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
         val name=label.trim().ifEmpty { "机场订阅" }
         update {
             val source=store.import(name,value)
-            context.getSharedPreferences("local",0).edit().putString("simple-node","auto").apply()
+            val prefs=context.getSharedPreferences("local",0)
+            val current=prefs.getString("simple-node",null)
+            if (current == null || current == "auto") {
+                val rows=sourceRows(listOf(source))
+                val bad=nodeProblems(rows)
+                rows.firstOrNull { it.favorite !in bad }?.let { prefs.edit().putString("simple-node",it.favorite).apply() }
+            }
             SubscriptionRefresh.testImported(context,source.id)
             android.os.Handler(android.os.Looper.getMainLooper()).post(onImported)
         }
@@ -336,7 +343,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
                     }
                 }) {
                     if (measuring) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = theme.onSurfaceVariant); Spacer(Modifier.width(Space.sm)) }
-                    Text(if (measuring) "正在测量…" else "测量当前连接速度")
+                    Text(if (measuring) "正在测量…" else "测当前速度")
                 }
                 AnimatedContent(speedResult,transitionSpec={ fadeThrough(motion) },label="测速结果") { text ->
                     if (text.isNotEmpty()) Text(text,style=numberStyle.copy(fontSize=15.sp)) else Spacer(Modifier.fillMaxWidth())
@@ -344,129 +351,26 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
             }
             if (sources.isEmpty() && !busy) {
                 Spacer(Modifier.height(Space.md))
-                Text("添加机场订阅后，会自动测试并选择最快节点。",color=theme.onSurfaceVariant)
+                Text("添加机场订阅或节点链接后，在这里选要用的节点。",color=theme.onSurfaceVariant)
             }
         }}
-        if(sources.isNotEmpty()) item { Column(Modifier.fillMaxWidth().padding(bottom = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-            Segment(listOf("节点列表","订阅管理"),if(showSources)1 else 0){showSources=it==1}
-        }}
-        if(!showSources && allRows.isNotEmpty())item { Column(Modifier.fillMaxWidth().padding(bottom = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-            AutoSelection(automatic,enabled=true,onChange={value->onAutomatic(value,allRows)})
-        }}
-        if(!showSources)item { Column(Modifier.fillMaxWidth().padding(bottom = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.sm)) { home(allRows) } }
-        if (showSources && sources.isNotEmpty()) item { Column(Modifier.fillMaxWidth().padding(bottom = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-            SubscriptionOverview(sources, allRows, problems, store, metrics, maxOf(now, metrics.values.maxOfOrNull { it.at } ?: 0L),onSource={editSource=it})
-        }}
-        if(showSources) items(sources, key = { it.id }) { source ->
-            var folded by remember { mutableStateOf(store.appearance.getBoolean("fold/"+source.id,false)) }
-            val color = store.appearance.getInt("color/"+source.id,0)
-            val palette = listOf(theme.primary,theme.tertiary,theme.secondary)
-            NexusCard(Modifier.padding(bottom = Space.sm).animateItem()) {
-                Column(Modifier.fillMaxWidth().padding(start = Space.lg, end = Space.sm, top = 6.dp, bottom = Space.md), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text(listOf(store.appearance.getString("mark/"+source.id,"").orEmpty(),source.label)
-                            .filter(String::isNotEmpty).joinToString(" "), color = palette[color.coerceIn(0,2)],
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f).pointerInput(source.id,sources) {
-                                var distance = 0f
-                                detectDragGesturesAfterLongPress(onDragStart = { distance=0f },onDragEnd = {
-                                    if (!busy && kotlin.math.abs(distance)>32.dp.toPx()) update { store.move(sources,source.id,if(distance>0) 1 else -1) }
-                                }) { change,delta -> change.consume(); distance+=delta.y }
-                            })
-                        val turn by animateFloatAsState(if (folded) 0f else 90f,motionSpring(),label="展开箭头")
-                        TextButton(onClick = { folded=!folded; store.appearance.edit().putBoolean("fold/"+source.id,folded).apply() }) {
-                            Text(if (folded) "展开" else "收起", color = theme.onSurfaceVariant)
-                            GlyphIcon(Glyph.Chevron,Modifier.padding(start=Space.xxs).graphicsLayer{ rotationZ=turn },size=14.dp,tint=theme.onSurfaceVariant)
-                        }
-                        TextButton(onClick = { editSource=source }) { Text("管理", color = theme.primary) }
-                    }
-                    AnimatedVisibility(!folded,
-                        enter=fadeIn(motionTween(Motion.standard))+expandVertically(motionTween(Motion.standard)),
-                        exit=fadeOut(motionTween(Motion.quick,Motion.leave))+shrinkVertically(motionTween(Motion.standard,Motion.slide))) {
-                        Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                            val blocked = problems?.let { map -> (0 until source.nodes.length()).count { nodeKey(source.id,source.nodes.getJSONObject(it)) in map } } ?: 0
-                            Text("${source.nodes.length()} 个节点" + (if (blocked > 0) "（$blocked 个暂不支持）" else "") +
-                                " · 更新于 ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(source.updated))}",
-                                color = theme.onSurfaceVariant, style = MaterialTheme.typography.detail)
-                            Row(Modifier.padding(top = 6.dp, end = Space.sm), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                                if (source.url.isNotEmpty()) SecondaryAction(modifier = Modifier.weight(1f), enabled = !busy && synchronized(SubscriptionRefresh) { source.id !in SubscriptionRefresh.protectedSources },
-                                    onClick = { update { SubscriptionRefresh.refresh(store, source, force = true) } }) { Text("更新") }
-                                SecondaryAction(modifier = Modifier.weight(1f), enabled = !busy, onClick = { exporting = source; exportConsent = true }) { Text("导出") }
-                                SecondaryAction(modifier = Modifier.weight(1f), enabled = !busy, onClick = { deleting = source }) { Text("删除", color = theme.error) }
-                            }
-                        }
-                    }
-                }
+        if(sources.isNotEmpty() && !tunnel.active) item { Column(Modifier.fillMaxWidth().padding(bottom = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                Text(if (probeJob != null) "已测 $tested / $total" else "测一下就知道哪个快", Modifier.weight(1f),
+                    color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                if (probeJob != null) CompactAction(onClick = { probeJob?.cancel() }, filled = false, icon = null) { Text("停止") }
+                else CompactAction(enabled = physical != null && !busy && eligible.isNotEmpty(), onClick = { measure() }, filled = false, icon = Glyph.Bolt) { Text("测速") }
             }
-        }
-        if(!showSources && sources.isNotEmpty()) item { Column(Modifier.fillMaxWidth().padding(bottom = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-            SecondaryAction(onClick={tools=!tools}) {
-                Text(if(tools) "收起筛选与测速" else "筛选与测速")
-                val turn by animateFloatAsState(if (tools) -90f else 90f,motionSpring(),label="筛选箭头")
-                GlyphIcon(Glyph.Chevron,Modifier.padding(start=6.dp).graphicsLayer{ rotationZ=turn },size=14.dp)
-            }
+            if (allRows.size > 20) OutlinedTextField(search, { search = it.take(96) }, Modifier.fillMaxWidth(), label = { Text("搜索节点") }, singleLine = true,
+                shape = Shapes.control,
+                colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = theme.outlineVariant, unfocusedContainerColor = theme.background, focusedContainerColor = theme.background))
         }}
-        if(!showSources && sources.isNotEmpty()) item { AnimatedVisibility(tools,
-            enter=fadeIn(motionTween(Motion.standard))+expandVertically(motionTween(Motion.emphasized),expandFrom=androidx.compose.ui.Alignment.Top),
-            exit=fadeOut(motionTween(Motion.quick,Motion.leave))+shrinkVertically(motionTween(Motion.standard,Motion.slide),shrinkTowards=androidx.compose.ui.Alignment.Top)) {
-          Column(Modifier.fillMaxWidth().padding(bottom = Space.sm)) {
-            NexusCard {
-                Column(Modifier.fillMaxWidth().padding(Space.md), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-                    OutlinedTextField(search, { search = it.take(96) }, Modifier.fillMaxWidth(), label = { Text("搜索名称或协议") }, singleLine = true,
-                        shape = Shapes.control,
-                        colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = theme.outlineVariant, unfocusedContainerColor = theme.background, focusedContainerColor = theme.background))
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                        val chipColors = FilterChipDefaults.filterChipColors(selectedContainerColor = signalSoft, selectedLabelColor = theme.primary)
-                        Box {
-                            FilterChip(selected = selected != null, onClick = { menu = true }, label = { Text(sources.find { it.id == selected }?.label ?: "全部来源") },
-                                shape = Shapes.chip, colors = chipColors)
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = Shapes.control) {
-                                DropdownMenuItem(text = { Text("全部来源") }, onClick = { selected = null; menu = false })
-                                sources.forEach { s -> DropdownMenuItem(text = { Text(s.label) }, onClick = { selected = s.id; menu = false }) }
-                            }
-                        }
-                        listOf("协议","地区","排序").forEach { tag ->
-                            Box {
-                                val value = when(tag) { "协议" -> protocol; "地区" -> region; else -> sort.takeUnless { it == "默认" }.orEmpty() }
-                                FilterChip(selected = value.isNotEmpty(), onClick = { filterMenu = tag },
-                                    label = { Text(if (value.isEmpty()) tag else if (tag == "排序") value else "$tag · $value") }, shape = Shapes.chip, colors = chipColors)
-                                DropdownMenu(expanded = filterMenu==tag,onDismissRequest = { filterMenu="" }, shape = Shapes.control) {
-                                    val choices = when(tag) { "协议" -> listOf("") + allRows.map { it.type }.distinct().sorted()
-                                        "地区" -> listOf("") + allRows.map { it.region }.distinct().sorted()
-                                        else -> listOf("默认","真连延迟","网络质量","最近选择","收藏优先") }
-                                    choices.forEach { choice -> DropdownMenuItem(text = { Text(choice.ifEmpty { "全部" }) },onClick = {
-                                        when(tag) { "协议" -> protocol=choice; "地区" -> region=choice; else -> sort=choice }
-                                        filterMenu=""
-                                    }) }
-                                }
-                            }
-                        }
-                        FilterChip(selected = favoritesOnly, onClick = { favoritesOnly = !favoritesOnly }, label = { Text("仅收藏") }, shape = Shapes.chip, colors = chipColors)
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                        SecondaryAction(enabled=!tunnel.active && !busy && visible.isNotEmpty(),modifier=Modifier.weight(1f),onClick={
-                                val best=rankedNodes(context,visible).firstOrNull()
-                                if (best==null) message="请在可用订阅的管理页启用「参与自动选择」"
-                                else { smart=true; chosen=best }
-                        }) { Text("选质量最好的", maxLines = 1) }
-                        if (probeJob != null) SecondaryAction(modifier=Modifier.weight(1f),onClick = { probeJob?.cancel() }) { Text("取消测试", maxLines = 1) }
-                        else PrimaryAction(enabled = !tunnel.active && physical != null && !busy && eligible.isNotEmpty(), modifier=Modifier.weight(1f),
-                            onClick = { measure() }) { Text("测试真实连通", maxLines = 1) }
-                    }
-                    if (probeJob != null) Text("已测 $tested / $total", color = theme.onSurfaceVariant, style = numberStyle.copy(fontSize = 14.sp))
-                    else Text("测试筛选结果的真实连通：逐个经节点访问网页，结果用于自动选择。", color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    if (tunnel.vpn || connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true)
-                        Text("请先断开 VPN", color = signalAmber, style = MaterialTheme.typography.detail)
-                }
-            }
-          }
-        }}
-        if(!showSources) itemsIndexed(visible,key={_,row->row.favorite}) { index,row ->
+        itemsIndexed(visible,key={_,row->row.favorite}) { index,row ->
             val type=row.type
             val problem=problems?.get(row.favorite)
             val metric=metrics[row.favorite]
             val usable=type in CompatEngine.types && problems!=null && problem==null
-            val info=listOfNotNull(metric?.takeUnless { it.ok }?.label,problem?.let { if(it=="信息") it else "无法使用：$it" },
+            val info=listOfNotNull(metric?.takeUnless { it.ok }?.let { "连不上：" + it.reason },problem?.let { if(it=="信息") it else "无法使用：$it" },
                 SplitRouting.SHOES.takeIf {bypass && type in ShoesEngine.types && usable}).joinToString(" · ")
             val grouped=sort=="默认"
             val starts=grouped && (index==0 || visible[index-1].source.id!=row.source.id)
@@ -474,19 +378,19 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
             // Sorting, filtering and refreshes move rows to their new place instead of jumping.
             Box(Modifier.animateItem(fadeInSpec=motionTween(Motion.standard),placementSpec=motionSpring(Spring.StiffnessMediumLow,1f),
                 fadeOutSpec=motionTween(Motion.quick))) { ListEntrance(index) { Column {
-                if(starts) Row(Modifier.fillMaxWidth().padding(start=Space.xs,end=Space.xs,top=if(index==0) 0.dp else Space.md,bottom=6.dp),
-                    verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                    Text(row.source.label,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
-                    Text("${visible.count { it.source.id==row.source.id }} 个",color=theme.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
-                }
+                if(starts) SourceHeader(row.source,store,now,busy,first=index==0,
+                    refresh=if (row.source.url.isNotEmpty() && synchronized(SubscriptionRefresh) { row.source.id !in SubscriptionRefresh.protectedSources })
+                        ({ update { SubscriptionRefresh.refresh(store, row.source, force = true) } }) else null,
+                    export={ exporting = row.source; exportConsent = true },remove={ deleting = row.source })
                 SignalNode(row.region,row.title,if(grouped) type.uppercase() else type.uppercase()+" · "+row.source.label,
                     metric?.takeIf {it.ok}?.ms,chosenNode==row.favorite,info,{detail=row},
                     if(!busy && usable) ({
                         onPick(row,allRows)
                     }) else null,
-                    groupPlace(index,visible.lastIndex,starts,ends),testing=row.favorite in probing)
+                    groupPlace(index,visible.lastIndex,starts,ends),testing=row.favorite in probing,failed=metric?.ok==false)
             } } }
         }
+        item { Column(Modifier.fillMaxWidth().padding(top = Space.lg), verticalArrangement = Arrangement.spacedBy(Space.sm)) { home(allRows) } }
     }
     detail?.let { row -> AlertDialog(onDismissRequest = { detail = null },
         title = { Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -506,10 +410,6 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
                 if (metric.detail.isNotBlank()) Text(metric.detail, color = theme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
             }
             problems?.get(row.favorite)?.let { Text("无法使用：$it", color = theme.error, fontSize = 14.sp) }
-            TextButton({
-                favorites=if(row.favorite in favorites) favorites-row.favorite else favorites+row.favorite
-                prefs.edit().putStringSet("items",favorites).apply()
-            }, contentPadding = PaddingValues(0.dp)) { Text(if(row.favorite in favorites) "★ 已收藏（点按取消）" else "☆ 收藏节点", color = theme.primary) }
         } },
         confirmButton = {
             if(problems!=null && problems?.get(row.favorite)==null) PrimaryAction({
@@ -517,75 +417,21 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
                 onPick(row,allRows)
             }) { Text("设为当前节点") }
         },dismissButton={SecondaryAction({detail=null}) {Text("关闭")}}) }
-    chosen?.let { row -> AlertDialog(onDismissRequest = { chosen = null }, title = { Text("使用订阅节点连接 VPN？") },
-        text = { Column { Text(row.source.label + " · " + row.node.getString("name"))
-            OutlinedTextField(dns,{ dns = it.take(15) },singleLine = true,label = { Text("经节点访问的 DNS 地址") })
-            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) { Checkbox(smart,{ smart=it });Text("验证网页并尝试备用节点") }
-            if (smart) Text("每 20 秒经 VPN 向 example.com 验证网页。连续失败两次会尝试备用节点，出口可能变化。")
-        } },
-        confirmButton = { PrimaryAction(onClick = {
-            val prompt = VpnService.prepare(context)
-            if (prompt == null) connect(row) else consent.launch(prompt)
-        }) { Text("连接 VPN") } }, dismissButton = { SecondaryAction(onClick = { chosen = null }) { Text("取消") } }) }
-    if (adding) AlertDialog(onDismissRequest = { adding = false; input = "" }, title = { Text("添加节点") },
-        text = { Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            PrimaryAction(onClick={
-                val clipboard=context.getSystemService(android.content.ClipboardManager::class.java)
-                val clip=clipboard.primaryClip?.takeIf { it.itemCount==1 }?.getItemAt(0)?.text?.toString()?.trim()
-                if(clip!=null && onV2Link(clip)) { adding=false;input="" }
-                else if(clip!=null && clip.startsWith("https://") && clip.length<=8192) importAndTest(clip)
-                else errorMessage="请复制订阅链接，或选择手动输入"
-            },modifier=Modifier.fillMaxWidth()) { Text("粘贴并添加") }
-            if(errorMessage.isNotBlank()) Text(errorMessage,color=MaterialTheme.colorScheme.error)
-            SecondaryAction(onClick = { scan.launch(com.journeyapps.barcodescanner.ScanOptions().setDesiredBarcodeFormats("QR_CODE").setOrientationLocked(false).setBeepEnabled(false).setPrompt("扫描节点或邀请二维码")) },modifier=Modifier.fillMaxWidth()) { Text("用相机扫码") }
-            SecondaryAction(onClick = { open.launch(arrayOf("*/*")) },modifier=Modifier.fillMaxWidth()) { Text("从文件或图片导入") }
-            HorizontalDivider()
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                TextButton({manualInput=!manualInput}) { Text("手动输入") }
-                TextButton({adding=false;onInvite()}) { Text("导入设备邀请") }
-            }
-            androidx.compose.animation.AnimatedVisibility(manualInput) {
-                Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(input, { input = it.take(524288) }, Modifier.fillMaxWidth(),singleLine=true,
-                        visualTransformation=PasswordVisualTransformation(),label={Text("粘贴订阅链接")})
-                    OutlinedTextField(label, { label = it.take(64) }, Modifier.fillMaxWidth(),singleLine=true,label={Text("来源名称（可选）")})
-                }
-            }
-        } }, confirmButton = { if(manualInput) PrimaryAction(enabled=input.isNotBlank(),onClick={importAndTest(input)}) { Text("导入") } },
-        dismissButton = { SecondaryAction(onClick = { adding=false;input="" }) { Text("关闭") } })
-    editSource?.let { source ->
-        var interval by remember(source.id) { mutableIntStateOf(store.interval(source)) }
-        var mark by remember(source.id) { mutableStateOf(store.appearance.getString("mark/"+source.id,"").orEmpty()) }
-        var color by remember(source.id) { mutableStateOf(store.appearance.getInt("color/"+source.id,0)) }
-        var pin by remember(source.id) { mutableStateOf(store.appearance.getBoolean("pin/"+source.id,false)) }
-        var auto by remember(source.id) { mutableStateOf(store.appearance.getBoolean("auto/"+source.id,true)) }
-        AlertDialog(onDismissRequest = { editSource=null },title = { Text(source.label) },text = { Column {
-            OutlinedTextField(mark,{ mark=it.take(8) },singleLine=true,label = { Text("图标或简称") })
-            Row { listOf("主色","强调","次色").forEachIndexed { idx, label ->
-                FilterChip(selected=color==idx,onClick={color=idx},label={Text(label)}) } }
-            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) { Checkbox(pin,{pin=it}); Text("置顶") }
-            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) { Checkbox(auto,{auto=it}); Text("参与自动选择") }
-            if (source.url.isEmpty()) Text("本地来源无法自动更新") else {
-                var expanded by remember { mutableStateOf(false) }
-                Box {
-                    fun caption(hours: Int) = if (hours == 0) "关闭" else "$hours 小时"
-                    SecondaryAction(onClick = { expanded=true }) { Text("自动更新 · "+caption(interval)) }
-                    DropdownMenu(expanded, { expanded=false }) {
-                        listOf(0,6,12,24).forEach { hours -> DropdownMenuItem(text={ Text(caption(hours)) },
-                            onClick={ interval=hours; expanded=false }) }
-                    }
-                }
-            }
-            Row { for ((name,step) in listOf("上移" to -1,"下移" to 1)) SecondaryAction(onClick={
-                update { store.move(sources,source.id,step) };editSource=null
-            }) { Text(name) } }
-        } },confirmButton = { PrimaryAction(onClick = {
-            val layout=store.appearance
-            update { check(layout.edit().putString("mark/"+source.id,mark).putInt("color/"+source.id,color)
-                .putInt("refresh/"+source.id,interval).putBoolean("pin/"+source.id,pin).putBoolean("auto/"+source.id,auto).commit()) }
-            editSource=null
-        }) { Text("保存") } })
-    }
+    if (adding) AddNodeSheet(manualInput, errorMessage, input, label,
+        onInput = { input = it.take(524288) }, onLabel = { label = it.take(64) },
+        paste = {
+            val clipboard=context.getSystemService(android.content.ClipboardManager::class.java)
+            val clip=clipboard.primaryClip?.takeIf { it.itemCount==1 }?.getItemAt(0)?.text?.toString()?.trim()
+            if(clip!=null && onV2Link(clip)) { adding=false;input="" }
+            else if(clip!=null && clip.startsWith("https://") && clip.length<=8192) importAndTest(clip)
+            else errorMessage="剪贴板里没有订阅链接，可以先复制，或者手动输入"
+        },
+        scan = { scan.launch(com.journeyapps.barcodescanner.ScanOptions().setDesiredBarcodeFormats("QR_CODE").setOrientationLocked(false).setBeepEnabled(false).setPrompt("扫描节点或邀请二维码")) },
+        file = { open.launch(arrayOf("*/*")) },
+        manual = { manualInput = true; errorMessage = "" },
+        submit = { importAndTest(input) },
+        invite = { adding=false;onInvite() },
+        close = { adding = false; input = ""; errorMessage = "" })
     if (exportConsent) AlertDialog(onDismissRequest = { exportConsent = false; exporting = null },
         title = { Text("导出节点连接凭据？") },text = { Text("所选文件将包含明文节点凭据。请保存到受信任的位置。") },
         confirmButton = { PrimaryAction(onClick = { exportConsent = false; export.launch("nexus-nodes.json") }) { Text("选择保存位置") } },
@@ -594,4 +440,90 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
         text = { Text("将移除这个来源及其节点。") }, confirmButton = { PrimaryAction(onClick = {
             update { store.remove(source.id) }; if (selected == source.id) selected = null; deleting = null
         }) { Text("删除") } }, dismissButton = { SecondaryAction(onClick = { deleting = null }) { Text("取消") } }) }
+}
+
+/** A subscription's heading in the node list: traffic, expiry and a ⋯ menu. */
+@Composable
+private fun SourceHeader(source: Subscription, store: Subscriptions, now: Long, busy: Boolean, first: Boolean,
+                         refresh: (() -> Unit)?, export: () -> Unit, remove: () -> Unit) {
+    val theme = MaterialTheme.colorScheme
+    var menu by remember { mutableStateOf(false) }
+    val usage = source.allowance
+    val left = usage.expires?.let { it * 1000 - now }
+    val facts = listOfNotNull(
+        usage.remaining?.let { "剩余 " + bytes(it) },
+        left?.let { if (it <= 0) "已到期" else "${(it + 86399999) / 86400000} 天后到期" })
+    val alert = subscriptionAlert(source, store, now)
+    Row(Modifier.fillMaxWidth().padding(start = Space.xs, top = if (first) 0.dp else Space.md, bottom = 2.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(source.label, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+            if (facts.isNotEmpty()) Text(facts.joinToString(" · "), color = if (alert != null) theme.error else theme.onSurfaceVariant,
+                style = MaterialTheme.typography.detail)
+        }
+        Box {
+            IconButton({ menu = true }, enabled = !busy,
+                modifier = Modifier.semantics { contentDescription = "管理" + source.label }) {
+                Text("⋯", style = MaterialTheme.typography.titleLarge, color = theme.onSurfaceVariant)
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = Shapes.control) {
+                if (refresh != null) DropdownMenuItem(text = { Text("更新订阅") }, onClick = { menu = false; refresh() })
+                DropdownMenuItem(text = { Text("导出节点") }, onClick = { menu = false; export() })
+                DropdownMenuItem(text = { Text("删除", color = theme.error) }, onClick = { menu = false; remove() })
+            }
+        }
+    }
+}
+
+/** 添加节点: a short list of ways in, like the welcome page; manual entry opens in place. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddNodeSheet(typing: Boolean, error: String, input: String, label: String,
+                         onInput: (String) -> Unit, onLabel: (String) -> Unit,
+                         paste: () -> Unit, scan: () -> Unit, file: () -> Unit, manual: () -> Unit,
+                         submit: () -> Unit, invite: () -> Unit, close: () -> Unit) {
+    val theme = MaterialTheme.colorScheme
+    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = Shapes.sheet, containerColor = theme.background) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding()
+            .padding(start = Space.xl, end = Space.xl, bottom = Space.lg), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+            Text("添加节点", style = MaterialTheme.typography.headlineMedium)
+            Text("机场订阅、节点链接、二维码都可以", color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(Space.xs))
+            if (error.isNotBlank()) Notice(error, true)
+            AddChoice(Glyph.Paste, "粘贴链接", "已经复制了订阅链接，点这里", true, paste)
+            AddChoice(Glyph.Scan, "扫二维码", "用相机扫订阅或节点二维码", false, scan)
+            AddChoice(Glyph.File, "从文件导入", "选配置文件或二维码截图", false, file)
+            if (!typing) AddChoice(Glyph.Edit, "手动输入", "把链接粘贴进输入框", false, manual)
+            else NexusCard { Column(Modifier.padding(Space.lg), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                OutlinedTextField(input, onInput, Modifier.fillMaxWidth(), singleLine = true, shape = Shapes.control,
+                    visualTransformation = PasswordVisualTransformation(), label = { Text("订阅或节点链接") })
+                OutlinedTextField(label, onLabel, Modifier.fillMaxWidth(), singleLine = true, shape = Shapes.control,
+                    label = { Text("起个名字（可选）") })
+                PrimaryAction(submit, Modifier.fillMaxWidth(), enabled = input.isNotBlank()) { Text("导入") }
+            } }
+            TextButton(invite, Modifier.align(androidx.compose.ui.Alignment.CenterHorizontally)) {
+                Text("收到了设备邀请？", color = theme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddChoice(glyph: Glyph, title: String, detail: String, lead: Boolean, click: () -> Unit) {
+    val theme = MaterialTheme.colorScheme
+    NexusCard(onClick = click) {
+        Row(Modifier.fillMaxWidth().padding(Space.md), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+            Box(Modifier.size(44.dp).background(if (lead) palette.signal else palette.signalSoft, androidx.compose.foundation.shape.CircleShape),
+                contentAlignment = androidx.compose.ui.Alignment.Center) {
+                GlyphIcon(glyph, size = 20.dp, tint = if (lead) palette.onSignal else theme.primary)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp))
+                Text(detail, color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            }
+            GlyphIcon(Glyph.Chevron, size = 18.dp, tint = theme.outline)
+        }
+    }
 }

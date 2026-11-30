@@ -19,7 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 
-internal val shellTabs=listOf("连接","节点","我的服务器")
+internal val shellTabs=listOf("连接","节点","设置")
 
 /**
  * How deep a page sits below the tabs. Moving deeper slides the new page in from the right,
@@ -28,12 +28,12 @@ internal val shellTabs=listOf("连接","节点","我的服务器")
  */
 internal fun pageDepth(page:String)=when(page) {
     in shellTabs -> 0
-    "设置","服务器高级","领取" -> 1
-    else -> 2
+    "服务器高级" -> 2
+    else -> 1
 }
 
 /** Sub-pages whose name sits in the top bar instead of a heading in the page body. */
-internal fun pageTitle(page:String)=page.takeIf { it=="设置" }
+internal fun pageTitle(page:String)=if(page=="诊断") "网络检测" else page.takeIf { it=="我的服务器" || it=="反馈" }
 
 @Composable
 internal fun SimpleShell(page:String,navigate:(String)->Unit,back:()->Unit,content:@Composable (String)->Unit) {
@@ -65,21 +65,22 @@ internal fun SimpleShell(page:String,navigate:(String)->Unit,back:()->Unit,conte
                 val title=pageTitle(shown)
                 Text(title ?: "返回",color=c.onSurface,style=if(title!=null) MaterialTheme.typography.titleLarge else MaterialTheme.typography.labelLarge)
             }
-            if(shown in tabs) IconButton({navigate("设置")},modifier=Modifier.semantics{contentDescription="设置"}) {
-                GlyphIcon(Glyph.Settings,tint=c.onSurface)
-            }
         }
     },bottomBar={if(shown in tabs) Column(Modifier.background(c.surface).navigationBarsPadding()){
         HorizontalDivider(color=c.outlineVariant)
         Row {tabs.forEachIndexed{i,label->val selected=shown==label
-            val pill by animateDpAsState(if(selected) 60.dp else 28.dp,motionSpring(Spring.StiffnessMediumLow,.7f),label="标签胶囊宽度")
+            val pill by animateDpAsState(if(selected) 60.dp else 28.dp,motionSpring(Spring.StiffnessMediumLow,.5f),label="标签胶囊宽度")
             val fill by animateColorAsState(if(selected) signalSoft else signalSoft.copy(alpha=0f),motionTween(Motion.standard),label="标签胶囊颜色")
             val ink by animateColorAsState(if(selected) c.primary else c.onSurfaceVariant,motionTween(Motion.standard),label="标签颜色")
+            // The icon pops when its tab becomes current.
+            val pop=remember { androidx.compose.animation.core.Animatable(1f) }
+            LaunchedEffect(selected) { if(selected && motion) { pop.snapTo(.72f); pop.animateTo(1f,androidx.compose.animation.core.spring(.35f,Spring.StiffnessMedium)) } }
             Column(Modifier.weight(1f).selectable(selected,role=Role.Tab){navigate(label)}.padding(top=6.dp,bottom=Space.xs),
                 horizontalAlignment=Alignment.CenterHorizontally) {
                 Box(Modifier.height(30.dp).width(60.dp),contentAlignment=Alignment.Center){
                     Box(Modifier.size(pill,30.dp).background(fill,Shapes.pill))
-                    CompositionLocalProvider(LocalContentColor provides ink){SectionIcon(i)} }
+                    CompositionLocalProvider(LocalContentColor provides ink){ Box(Modifier.graphicsLayer { scaleX=pop.value;scaleY=pop.value }) {
+                        if(label=="设置") GlyphIcon(Glyph.Settings,size=22.dp,tint=ink) else SectionIcon(i) } } }
                 Text(label,color=ink,style=MaterialTheme.typography.labelMedium.copy(fontSize=13.sp,lineHeight=18.sp,
                     fontWeight=if(selected) FontWeight.SemiBold else FontWeight.Medium))
             }
@@ -158,7 +159,7 @@ internal fun HomeSkeleton() {
 @Composable
 internal fun ConnectionHome(state:TunnelState,first:Boolean,enabled:Boolean,node:String,bypass:Boolean,notice:String,
     toggle:()->Unit,pick:()->Unit,mode:(Boolean)->Unit,addSubscription:()->Unit,addServer:()->Unit,
-    receive:(()->Unit)?=null,nodeInfo:String="",region:String="",latency:Long?=null,overview:(@Composable ()->Unit)?=null) {
+    receive:(()->Unit)?=null,nodeInfo:String="",region:String="",latency:Long?=null,failed:Boolean=false,overview:(@Composable ()->Unit)?=null) {
     val c=MaterialTheme.colorScheme
     val p=palette
     if(first){
@@ -209,13 +210,13 @@ internal fun ConnectionHome(state:TunnelState,first:Boolean,enabled:Boolean,node
                     fadeOut(tweenFor(motion,Motion.quick,Motion.leave)) using SizeTransform(clip=false){ _,_ -> tweenFor(motion) }
             },contentAlignment=Alignment.Center,label="计时与提示") { connected ->
                 if(connected) ClockText { traffic.value.time }
-                else Text(if(enabled)"点按圆环即可"+(if(state.active)"断开" else "连接") else "请先选择可用节点",
-                    color=c.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
+                else if(!enabled) Text("先选一个节点",color=c.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
+                else Spacer(Modifier.height(0.dp))
             }
         }
     }
     val details:@Composable (Boolean)->Unit={ short ->
-        CurrentNode(region,displayName(node).ifBlank{"选择节点"},nodeInfo,latency,region=="NX" || region=="V2",pick)
+        CurrentNode(region,displayName(node).ifBlank{"选择节点"},nodeInfo,latency,region=="NX" || region=="V2",pick,failed)
         ModeSwitch(bypass,mode)
         if (!short || !on) AnimatedContent(if(bypass && state.shoes)SplitRouting.SHOES else if(bypass)"国内网站直接访问，其余走加密通道" else "所有网站都走当前节点",
             transitionSpec={ fadeThrough(motion) },label="分流说明") { text ->

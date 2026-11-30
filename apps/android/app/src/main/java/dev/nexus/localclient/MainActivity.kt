@@ -133,6 +133,12 @@ class MainActivity : ComponentActivity() {
                     val results=all.mapNotNull { row -> quality.lastProbe(row.favorite)?.let { row.favorite to it } }.toMap()
                     HomeCatalog(sources,all,problems,results,fastestNode(this@MainActivity,all,problems))
                 }
+                // There is no automatic mode: with nothing chosen yet (or the choice gone), settle on
+                // one node the user can see and change.
+                val current=prefs.getString("simple-node",null)
+                val known=withContext(Dispatchers.IO) { V2Devices.list(this@MainActivity).map { it.key } }
+                val fallback=catalog?.best
+                if(fallback!=null && current !in known && catalog?.rows?.none { it.favorite==current }==true) choose(fallback.favorite)
             }
         }
         val manual=rows.firstOrNull { it.favorite==choice }
@@ -159,7 +165,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val goBack: ()->Unit = { page=when(page) { "设备信息"->"节点"; "服务器高级"->"我的服务器";"诊断","关于"->"设置";else->"连接" };manageSource=null;message="" }
+        val goBack: ()->Unit = { page=when(page) { "设备信息","我的服务器"->"节点"; "服务器高级"->"我的服务器";"诊断","关于","反馈"->"设置";else->"连接" };manageSource=null;message="" }
         androidx.activity.compose.BackHandler(page!="连接",onBack=goBack)
         NexusTheme {
             ReleaseStartup()
@@ -178,13 +184,7 @@ class MainActivity : ComponentActivity() {
                         })
                         if(message.isNotEmpty()) Text(message,color=colors.error)
                     }
-                    "节点" -> SubscriptionScreen(bypass,automatic=choice=="auto" || choice==null,onAutomatic={ enabled,all ->
-                        scope.launch {
-                            val next=withContext(Dispatchers.IO){fastestNode(this@MainActivity,all)}
-                            if(enabled)choose("auto") else if(next!=null)choose(next.favorite) else message="请点选一个节点以关闭自动选择"
-                            if(tunnel.active && next!=null)switchConnection(subscriptionRequest(this@MainActivity,next,all,"1.1.1.1",enabled))
-                        }
-                    },addInitially=addSubscription,manageSource=manageSource,onManageOpened={manageSource=null},onInvite={page="领取"},onV2Link=::acceptV2Link,onSelected={choose(it.favorite);page="连接"},onImported={choose("auto")},onPick={row,all ->
+                    "节点" -> SubscriptionScreen(bypass,addInitially=addSubscription,manageSource=manageSource,onManageOpened={manageSource=null},onInvite={page="领取"},onV2Link=::acceptV2Link,onSelected={choose(it.favorite);page="连接"},onImported={choice=prefs.getString("simple-node",null)},onPick={row,all ->
                         choose(row.favorite);page="连接"
                         if(tunnel.active) switchConnection(subscriptionRequest(this,row,all,"1.1.1.1",false))
                     }) { _ ->
@@ -194,6 +194,7 @@ class MainActivity : ComponentActivity() {
                                     deviceKey=node.key;message="";page="设备信息"
                                 }
                             }
+                            ListRow("用自己的服务器搭节点","有一台海外 VPS 就行",GroupPlace.Single) { page="我的服务器" }
                         }
                     }
                     "我的服务器" -> SimpleServer({choose(it.key)}, {page="服务器高级"})
@@ -202,7 +203,8 @@ class MainActivity : ComponentActivity() {
                         page="连接"
                     }
                     "领取" -> ReceiveInvite(::acceptV2Link)
-                    "关于" -> AboutScreen()
+                    "关于" -> AboutScreen(onFeedback={page="反馈"})
+                    "反馈" -> FeedbackScreen()
                     "诊断" -> NetworkScreen(tunnel,bypass,::changeMode,goBack,selectedV2Key=selectedV2?.key)
                     "连接" -> {
                         if(!loaded && !tunnel.active) HomeSkeleton() else {
@@ -211,9 +213,8 @@ class MainActivity : ComponentActivity() {
                             val activeRow=tunnel.node?.let { key -> rows.firstOrNull { it.favorite==key } }
                             val shownRow=if(tunnel.active) activeRow else selected.takeUnless { shownV2!=null }
                             val node=shownV2?.name ?: shownRow?.node?.optString("name") ?: tunnel.subscription
-                            val notice=tunnel.error.ifEmpty { message }.ifEmpty {
-                                if(!first && shownV2==null && selected==null && !tunnel.active) "请添加可用节点，或重新测试现有节点" else ""
-                            }
+                            // "先选一个节点" under the dial already covers having nothing chosen.
+                            val notice=tunnel.error.ifEmpty { message }
                             ConnectionHome(tunnel,first,tunnel.active || shownV2!=null || selected!=null,node,bypass,notice,
                                 toggle={
                                     if(tunnel.active) startService(Intent(this@MainActivity,TunnelService::class.java).setAction("stop"))
@@ -225,12 +226,9 @@ class MainActivity : ComponentActivity() {
                                 nodeInfo=if(shownV2!=null) shownV2.mode+" · "+shownV2.statusText(tunnel)+" · "+shownV2.expiryText() else shownRow?.let { it.type.uppercase()+" · "+it.source.label }.orEmpty(),
                                 region=if(shownV2!=null) "V2" else shownRow?.region.orEmpty(),
                                 latency=shownRow?.let { catalog?.results?.get(it.favorite) }?.takeIf {it.ok}?.ms,
+                                failed=shownRow?.let { catalog?.results?.get(it.favorite) }?.ok==false && !tunnel.active,
                                 overview=catalog?.takeIf { shownV2==null && it.sources.isNotEmpty() }?.let { data -> {
-                                    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-                                    LaunchedEffect(Unit) { while(true) { now=System.currentTimeMillis();kotlinx.coroutines.delay(60_000) } }
-                                    SubscriptionOverview(data.sources,data.rows,data.problems,store,data.results,now,
-                                        onAdd={addSubscription=true;page="节点"},
-                                        onSource={source -> manageSource=source.id;addSubscription=false;page="节点"})
+                                    SubscriptionAlerts(data.sources,store,System.currentTimeMillis()) { addSubscription=false;page="节点" }
                                 } })
                         }
                     }
@@ -239,30 +237,26 @@ class MainActivity : ComponentActivity() {
                         when(displayed) {
                             "设置" -> {
                                 Column {
-                                    SectionLabel("分流模式")
-                                    ModeSwitch(bypass,::changeMode)
-                                    Text(if(bypass)"国内网站直接访问，其余走加密通道" else "所有网站都走当前节点",Modifier.padding(start=Space.xs,top=6.dp),
-                                        color=colors.onSurfaceVariant,style=MaterialTheme.typography.detail)
-                                    SectionLabel("自动恢复")
+                                    ListRow("反馈问题","遇到问题或有建议，直接告诉我们",GroupPlace.Single) { page="反馈" }
+                                    SectionLabel("连接")
                                     val alwaysOn=remember(tunnel.connectedAt) { prefs.getBoolean("always-on",false) }
-                                    RecoverySettings(alwaysOn) {
+                                    RecoverySettings(alwaysOn,more=Build.VERSION.SDK_INT >= 33) {
                                         runCatching { startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) }
                                             .onFailure { message="请在系统设置 → 网络 → VPN 中开启" }
                                     }
                                     if (Build.VERSION.SDK_INT >= 33) {
-                                        SectionLabel("快捷开关")
-                                        ListRow("添加到下拉快捷开关","下拉通知栏点一下即可连接或断开，不用打开 App",GroupPlace.Single) {
+                                        ListRow("添加到下拉快捷开关","在通知栏一点就能连接或断开",GroupPlace.Last) {
                                             ConnectTile.requestAdd(this@MainActivity) { message=it }
                                         }
                                     }
                                     SectionLabel("更新")
                                     UpdateSettings()
                                     SectionLabel("更多")
-                                    ListRow("按应用代理与出口诊断","选择哪些应用走代理，检查出口与连通",GroupPlace.First) { page="诊断" }
-                                    ListRow("导出诊断信息","生成连接摘要，选择分享给谁",GroupPlace.Middle) {
+                                    ListRow("网络检测","检查网页能否打开，查看出口 IP",GroupPlace.First) { page="诊断" }
+                                    ListRow("导出诊断信息","生成一份连接摘要发给别人",GroupPlace.Middle) {
                                         DiagnosticExport.share(this@MainActivity, tunnel.physical)
                                     }
-                                    ListRow("关于 Nexus","版本 "+BuildConfig.VERSION_NAME+" · 隐私与开源许可",GroupPlace.Last) { page="关于" }
+                                    ListRow("关于 Nexus","隐私与开源许可",GroupPlace.Last) { page="关于" }
                                 }
                             }
                         }
@@ -281,7 +275,7 @@ class MainActivity : ComponentActivity() {
             inviteError?.let { reason -> AlertDialog(onDismissRequest={inviteError=null},title={Text("无法导入 V2 邀请")},
                 text={Text(reason)},confirmButton={TextButton({inviteError=null}){Text("知道了")}}) }
             foundSource?.let { link -> AlertDialog(onDismissRequest={foundSource=null},title={Text(if (foundName.isBlank()) "发现订阅链接，添加？" else "添加「$foundName」的订阅？")},
-                text={Text("来自 "+(runCatching { Uri.parse(link).host }.getOrNull() ?: "剪贴板")+"。添加后会自动测试全部节点，并开启「自动选最快」。")},
+                text={Text("来自 "+(runCatching { Uri.parse(link).host }.getOrNull() ?: "剪贴板")+"。添加后会测一遍节点速度，你再挑一个用。")},
                 confirmButton={PrimaryAction({
                     foundSource=null
                     scope.launch {

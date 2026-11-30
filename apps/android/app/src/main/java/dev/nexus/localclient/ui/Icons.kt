@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.Dp
  * The app's line icons. All share one stroke weight (8.5% of the box) with round caps, drawn
  * in a square box, so they read as one family next to the hand-drawn tab icons.
  */
-internal enum class Glyph { Chevron, Back, Plus, Check, Settings, Down, Up, Bolt, Refresh }
+internal enum class Glyph { Chevron, Back, Plus, Check, Settings, Down, Up, Bolt, Refresh, Paste, Scan, File, Edit }
 
 @Composable
 internal fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, size: Dp = Sizes.icon, tint: Color = LocalContentColor.current) {
@@ -40,6 +40,28 @@ internal fun DrawScope.drawGlyph(glyph: Glyph, ink: Color) {
         Glyph.Refresh -> {
             drawArc(ink, -60f, 290f, false, Offset(w * .17f, w * .17f), androidx.compose.ui.geometry.Size(w * .66f, w * .66f), style = pen)
             drawPath(path(.62f to .1f, .78f to .24f, .6f to .36f), ink, style = pen)
+        }
+        Glyph.Paste -> {
+            drawRoundRect(ink, Offset(w * .2f, w * .16f), androidx.compose.ui.geometry.Size(w * .6f, w * .76f),
+                androidx.compose.ui.geometry.CornerRadius(w * .1f), style = pen)
+            drawRoundRect(ink, Offset(w * .36f, w * .07f), androidx.compose.ui.geometry.Size(w * .28f, w * .16f),
+                androidx.compose.ui.geometry.CornerRadius(w * .05f), style = pen)
+            line(.35f, .5f, .65f, .5f); line(.35f, .68f, .56f, .68f)
+        }
+        Glyph.Scan -> {
+            drawPath(path(.1f to .32f, .1f to .1f, .32f to .1f), ink, style = pen)
+            drawPath(path(.68f to .1f, .9f to .1f, .9f to .32f), ink, style = pen)
+            drawPath(path(.9f to .68f, .9f to .9f, .68f to .9f), ink, style = pen)
+            drawPath(path(.32f to .9f, .1f to .9f, .1f to .68f), ink, style = pen)
+            line(.24f, .5f, .76f, .5f)
+        }
+        Glyph.File -> {
+            drawPath(path(.24f to .08f, .58f to .08f, .8f to .3f, .8f to .92f, .24f to .92f).apply { close() }, ink, style = pen)
+            drawPath(path(.58f to .08f, .58f to .3f, .8f to .3f), ink, style = pen)
+        }
+        Glyph.Edit -> {
+            drawPath(path(.16f to .84f, .2f to .64f, .64f to .2f, .8f to .36f, .36f to .8f).apply { close() }, ink, style = pen)
+            line(.54f, .3f, .7f, .46f)
         }
         Glyph.Settings -> for (i in 0..1) {
             val y = w * (if (i == 0) .3f else .7f); val x = w * (if (i == 0) .68f else .38f)
