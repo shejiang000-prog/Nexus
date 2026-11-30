@@ -92,13 +92,16 @@ internal fun SubscriptionCard(source: Subscription, store: Subscriptions, now: L
                         color = if (low) theme.error else theme.onSurface)
                     Text(if (usage.total != null) "剩余 / 共 " + bytes(usage.total) else "剩余", Modifier.padding(bottom = 4.dp),
                         color = theme.onSurfaceVariant, style = MaterialTheme.typography.detail)
-                } else Text("机场没有提供流量信息", color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                } else Text(if (left == null) "机场没有提供流量和到期信息" else "机场没有提供流量信息",
+                    color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 if (fraction != null) {
                     val shown by animateFloatAsState(fraction.toFloat().coerceIn(0.02f, 1f), motionTween(Motion.emphasized), label = "余量")
                     Box(Modifier.fillMaxWidth().height(6.dp).background(theme.surfaceVariant, CircleShape)) {
                         Box(Modifier.fillMaxWidth(shown).fillMaxHeight().background(if (low) theme.error else signal, CircleShape))
                     }
                 }
+                if (usage.expires != null) Text("到期时间 " + SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date(usage.expires * 1000)),
+                    color = if (soon) theme.error else theme.onSurfaceVariant, style = MaterialTheme.typography.detail)
                 if (failed) Text("更新失败，节点可能不是最新的", color = theme.error, style = MaterialTheme.typography.detail)
             }
         }
