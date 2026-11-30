@@ -21,7 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 
-internal val shellTabs=listOf("连接","节点","设置")
+internal val shellTabs=listOf("连接","订阅","设置")
 
 /**
  * How deep a page sits below the tabs. Moving deeper slides the new page in from the right,

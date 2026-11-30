@@ -178,7 +178,7 @@ class CatalogCheck : Instrumentation() {
      * https://example.com with normal certificate checks. Reports time per node; prints no credentials.
      */
     private fun checkProbeDisabled(result: Bundle) {
-        clickSplitLabel("节点")
+        clickSplitLabel("订阅")
         clickSplitLabel("筛选与测速",true)
         val button=splitLabel("测试真实连通",true)
         check(generateSequence(button) { it.parent }.any { !it.isEnabled })

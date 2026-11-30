@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
             if (tunnel.vpn) startService(Intent(this, TunnelService::class.java).setAction("split-mode"))
         }
         var page by rememberSaveable { mutableStateOf("连接") }
+        var picking by remember { mutableStateOf(false) }
         var addSubscription by remember { mutableStateOf(false) }
         var manageSource by rememberSaveable { mutableStateOf<String?>(null) }
         var message by remember { mutableStateOf("") }
@@ -122,7 +123,7 @@ class MainActivity : ComponentActivity() {
         val defaultNetwork=rememberDefaultPhysical(getSystemService(android.net.ConnectivityManager::class.java))
         val physical=tunnel.physical ?: defaultNetwork
         val revision by SubscriptionRefresh.revision.collectAsState()
-        LaunchedEffect(page,revision,tunnel.active,physical) {
+        LaunchedEffect(page,revision,tunnel.active,physical,picking) {
             if(page=="连接") {
                 choice=prefs.getString("simple-node",null)
                 catalog=withContext(Dispatchers.IO) {
@@ -165,7 +166,12 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val goBack: ()->Unit = { page=when(page) { "设备信息","我的服务器"->"节点"; "服务器高级"->"我的服务器";"诊断","关于","反馈"->"设置";else->"连接" };manageSource=null;message="" }
+        fun pickRow(row: NodeRow, all: List<NodeRow>) {
+            choose(row.favorite)
+            prefs.edit().putString("node-of/"+row.source.id,row.favorite).apply()
+            if(tunnel.active && tunnel.node!=row.favorite) switchConnection(subscriptionRequest(this,row,all,"1.1.1.1",false))
+        }
+        val goBack: ()->Unit = { page=when(page) { "设备信息","我的服务器"->"订阅"; "服务器高级"->"我的服务器";"诊断","关于","反馈"->"设置";else->"连接" };manageSource=null;message="" }
         androidx.activity.compose.BackHandler(page!="连接",onBack=goBack)
         NexusTheme {
             ReleaseStartup()
@@ -178,16 +184,13 @@ class MainActivity : ComponentActivity() {
                         },remove={
                             scope.launch {
                                 runCatching { withContext(Dispatchers.IO) { V2Devices.remove(this@MainActivity,node.key);V2Devices.list(this@MainActivity) } }
-                                    .onSuccess { v2Nodes=it;if(choice==node.key) choose("auto");page="节点" }
+                                    .onSuccess { v2Nodes=it;if(choice==node.key) choose("auto");page="订阅" }
                                     .onFailure { message="移除失败，请重试" }
                             }
                         })
                         if(message.isNotEmpty()) Text(message,color=colors.error)
                     }
-                    "节点" -> SubscriptionScreen(bypass,addInitially=addSubscription,manageSource=manageSource,onManageOpened={manageSource=null},onInvite={page="领取"},onV2Link=::acceptV2Link,onSelected={choose(it.favorite);page="连接"},onImported={choice=prefs.getString("simple-node",null)},onServer={page="我的服务器"},onPick={row,all ->
-                        choose(row.favorite);page="连接"
-                        if(tunnel.active) switchConnection(subscriptionRequest(this,row,all,"1.1.1.1",false))
-                    }) { _ ->
+                    "订阅" -> SubscriptionScreen(bypass,addInitially=addSubscription,manageSource=manageSource,onManageOpened={manageSource=null},onInvite={page="领取"},onV2Link=::acceptV2Link,onSelected={choose(it.favorite);page="连接"},onImported={choice=prefs.getString("simple-node",null)},onServer={page="我的服务器"},onPick={row,all -> pickRow(row,all);page="连接" }) { _ ->
                         Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
                             v2Nodes.forEach { node ->
                                 ListRow(node.name,"V2 · "+node.mode+" · "+node.expiryText()+" · "+node.statusText(tunnel)) {
@@ -219,16 +222,19 @@ class MainActivity : ComponentActivity() {
                                     if(tunnel.active) startService(Intent(this@MainActivity,TunnelService::class.java).setAction("stop"))
                                     else if(selectedV2!=null) start(v2Request(this@MainActivity,selectedV2.key))
                                     else selected?.let { start(subscriptionRequest(this@MainActivity,it,rows,"1.1.1.1",manual==null)) }
-                                },pick={addSubscription=false;page="节点"},mode=::changeMode,
-                                addSubscription={addSubscription=true;page="节点"},addServer={page="我的服务器"},
+                                },pick={ if(shownV2==null && shownRow!=null) picking=true else { addSubscription=false;page="订阅" } },mode=::changeMode,
+                                addSubscription={addSubscription=true;page="订阅"},addServer={page="我的服务器"},
                                 receive={page="领取"},
                                 nodeInfo=if(shownV2!=null) shownV2.mode+" · "+shownV2.statusText(tunnel)+" · "+shownV2.expiryText() else shownRow?.let { it.type.uppercase()+" · "+it.source.label }.orEmpty(),
                                 region=if(shownV2!=null) "V2" else shownRow?.region.orEmpty(),
                                 latency=shownRow?.let { catalog?.results?.get(it.favorite) }?.takeIf {it.ok}?.ms,
                                 failed=shownRow?.let { catalog?.results?.get(it.favorite) }?.ok==false && !tunnel.active,
-                                overview=catalog?.takeIf { shownV2==null && it.sources.isNotEmpty() }?.let { data -> {
-                                    SubscriptionCards(data.sources,store,System.currentTimeMillis()) { addSubscription=false;page="节点" }
+                                overview=catalog?.sources?.filter { it.id==shownRow?.source?.id }?.takeIf { shownV2==null && it.isNotEmpty() }?.let { shown -> {
+                                    SubscriptionCards(shown,store,System.currentTimeMillis()) { addSubscription=false;page="订阅" }
                                 } })
+                            if(picking) shownRow?.source?.id?.let { source ->
+                                NodePickerSheet(source,bypass,{ picking=false }) { row,all -> pickRow(row,all);picking=false }
+                            }
                         }
                     }
                     else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=Space.page,vertical=Space.sm),

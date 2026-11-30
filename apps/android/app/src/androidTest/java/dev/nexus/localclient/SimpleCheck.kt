@@ -194,8 +194,8 @@ internal fun Instrumentation.simpleCheck(args:Bundle,result:Bundle) {
         try {
             splitLabel("设置",false)
             clickSplitLabel("设置");shot("settings","分流模式");clickSplitLabel("返回")
-            clickSplitLabel("节点");splitLabel("添加节点",false)
-            clickSplitLabel("添加节点");clickSplitLabel("导入设备邀请",true);splitLabel("粘贴邀请消息",false)
+            clickSplitLabel("订阅");splitLabel("添加订阅",false)
+            clickSplitLabel("添加订阅");clickSplitLabel("收到了设备邀请？",true);splitLabel("粘贴邀请消息",false)
             clickSplitLabel("返回")
             clickSplitLabel("我的服务器")
             shot("server", if(OwnerAccess(ctx).current==null) "服务器 IP" else "已授权设备")
@@ -221,7 +221,7 @@ internal fun Instrumentation.simpleCheck(args:Bundle,result:Bundle) {
                     store.import("演示订阅",listOf("香港 · 标准","新加坡 · 标准","东京 · 标准").joinToString("\n"){
                         "trojan://sample@demo.test:443?security=tls#"+android.net.Uri.encode(it)
                     })
-                    runOnMainSync { receiver.setContent { NexusTheme { SimpleShell("节点",{},{}) {
+                    runOnMainSync { receiver.setContent { NexusTheme { SimpleShell("订阅",{},{}) {
                         androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalContext provides demo){
                             SubscriptionScreen(true,true,onInvite={}){}
                         }

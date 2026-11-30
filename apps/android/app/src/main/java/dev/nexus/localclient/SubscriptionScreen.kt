@@ -126,7 +126,7 @@ internal fun rememberDefaultPhysical(connectivity: ConnectivityManager): Network
 }
 
 @Composable
-internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAutomatic:(Boolean,List<NodeRow>)->Unit={_,_->}, addInitially: Boolean = false, manageSource: String? = null, onManageOpened: () -> Unit = {}, onInvite: () -> Unit, onV2Link:(String)->Boolean={false}, onSelected: (NodeRow) -> Unit = {}, onImported: () -> Unit = {}, onPick: (NodeRow,List<NodeRow>) -> Unit = { _,_ -> }, onServer: (() -> Unit)? = null, home: @Composable (List<NodeRow>) -> Unit) {
+internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAutomatic:(Boolean,List<NodeRow>)->Unit={_,_->}, addInitially: Boolean = false, manageSource: String? = null, onManageOpened: () -> Unit = {}, onInvite: () -> Unit, onV2Link:(String)->Boolean={false}, onSelected: (NodeRow) -> Unit = {}, onImported: () -> Unit = {}, onPick: (NodeRow,List<NodeRow>) -> Unit = { _,_ -> }, onServer: (() -> Unit)? = null, picker: String? = null, home: @Composable (List<NodeRow>) -> Unit) {
     val context = LocalContext.current
     val store = remember { Subscriptions(context) }
     val scope = rememberCoroutineScope()
@@ -134,7 +134,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
     var sources by remember { mutableStateOf(emptyList<Subscription>()) }
     var showSources by remember { mutableStateOf(manageSource!=null) }
     var tools by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf<String?>(picker) }
     var search by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(addInitially) }
@@ -271,7 +271,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
     }
     val visible = remember(allRows, selected, search, favoritesOnly, favorites,protocol,region,sort,metrics) {
         val rows = allRows.filter { row ->
-            (selected == null || row.source.id == selected) && (!favoritesOnly || row.favorite in favorites) &&
+            (selected == null || row.source.id == selected) && !Usage.isInfo(row.node.optString("name")) && (!favoritesOnly || row.favorite in favorites) &&
                 (protocol.isEmpty() || protocol==row.type) && (region.isEmpty() || region==row.region) &&
                 (row.node.getString("name").contains(search,true) || row.node.getString("type").contains(search,true))
         }
@@ -306,13 +306,26 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
     val motion = LocalMotion.current
     // One read per composition instead of one per row.
     val chosenNode = local.getString("simple-node",null)
+    val activeSource = allRows.firstOrNull { it.favorite == chosenNode }?.source?.id
+    fun pickSource(source: Subscription) {
+        if (busy) return
+        val usable = allRows.filter { it.source.id == source.id && problems?.containsKey(it.favorite) != true }
+        val remembered = local.getString("node-of/" + source.id, null)
+        val row = usable.firstOrNull { it.favorite == remembered } ?: usable.firstOrNull()
+        if (row == null) { errorMessage = "这个订阅里没有能用的节点"; return }
+        onPick(row, allRows)
+    }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = Space.page),
         state = scroll, contentPadding = PaddingValues(top = Space.xs, bottom = Space.lg)) {
         item { Column(Modifier.fillMaxWidth().padding(bottom = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text(if(sources.isEmpty()) "暂无订阅" else "${allRows.size} 个节点 · ${sources.size} 个订阅",Modifier.weight(1f),
+            if (picker == null) Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(if(sources.isEmpty()) "暂无订阅" else "${sources.size} 个订阅 · 点一下切换",Modifier.weight(1f),
                     color=theme.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
-                CompactAction(enabled = !busy, onClick = { input = ""; label = ""; adding = true }) { Text("添加节点") }
+                CompactAction(enabled = !busy, onClick = { input = ""; label = ""; adding = true }) { Text("添加订阅") }
+            } else Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                Text(sources.firstOrNull { it.id == picker }?.label ?: "节点", style = MaterialTheme.typography.headlineMedium, maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false))
+                Text("${visible.size} 个节点", Modifier.padding(bottom = 4.dp), color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }
             // A running batch shows how far it has got; other work shows an indeterminate bar.
             AnimatedVisibility(busy,enter=fadeIn(motionTween(Motion.standard))+expandVertically(motionTween(Motion.standard)),
@@ -327,7 +340,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
             if (message.isNotEmpty()) Text(message, color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             if (errorMessage.isNotEmpty()) Text(errorMessage, color = theme.error, style = MaterialTheme.typography.bodyMedium)
             val current = tunnel
-            current.node?.let { node ->
+            if (picker != null) current.node?.let { node ->
                 SecondaryAction(enabled = !busy, onClick = {
                     busy = true
                     measuring = true
@@ -351,10 +364,10 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
             }
             if (sources.isEmpty() && !busy) {
                 Spacer(Modifier.height(Space.md))
-                Text("添加机场订阅或节点链接后，在这里选要用的节点。",color=theme.onSurfaceVariant)
+                Text("添加机场订阅后，在这里选用哪一家。",color=theme.onSurfaceVariant)
             }
         }}
-        if(sources.isNotEmpty() && !tunnel.active) item { Column(Modifier.fillMaxWidth().padding(bottom = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+        if(picker != null && sources.isNotEmpty() && !tunnel.active) item { Column(Modifier.fillMaxWidth().padding(bottom = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                 Text(if (probeJob != null) "已测 $tested / $total" else "测一下就知道哪个快", Modifier.weight(1f),
                     color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
@@ -365,7 +378,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
                 shape = Shapes.control,
                 colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = theme.outlineVariant, unfocusedContainerColor = theme.background, focusedContainerColor = theme.background))
         }}
-        itemsIndexed(visible,key={_,row->row.favorite}) { index,row ->
+        if (picker != null) itemsIndexed(visible,key={_,row->row.favorite}) { index,row ->
             val type=row.type
             val problem=problems?.get(row.favorite)
             val metric=metrics[row.favorite]
@@ -378,10 +391,6 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
             // Sorting, filtering and refreshes move rows to their new place instead of jumping.
             Box(Modifier.animateItem(fadeInSpec=motionTween(Motion.standard),placementSpec=motionSpring(Spring.StiffnessMediumLow,1f),
                 fadeOutSpec=motionTween(Motion.quick))) { ListEntrance(index) { Column {
-                if(starts) SourceHeader(row.source,store,now,busy,first=index==0,
-                    refresh=if (row.source.url.isNotEmpty() && synchronized(SubscriptionRefresh) { row.source.id !in SubscriptionRefresh.protectedSources })
-                        ({ update { SubscriptionRefresh.refresh(store, row.source, force = true) } }) else null,
-                    export={ exporting = row.source; exportConsent = true },remove={ deleting = row.source })
                 SignalNode(row.region,row.title,if(grouped) type.uppercase() else type.uppercase()+" · "+row.source.label,
                     metric?.takeIf {it.ok}?.ms,chosenNode==row.favorite,info,{detail=row},
                     if(!busy && usable) ({
@@ -390,7 +399,18 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
                     groupPlace(index,visible.lastIndex,starts,ends),testing=row.favorite in probing,failed=metric?.ok==false)
             } } }
         }
-        item { Column(Modifier.fillMaxWidth().padding(top = Space.lg), verticalArrangement = Arrangement.spacedBy(Space.sm)) { home(allRows) } }
+        if (picker == null) items(sources, key = { it.id }) { source ->
+            Box(Modifier.padding(bottom = Space.sm).animateItem(fadeInSpec=motionTween(Motion.standard),placementSpec=motionSpring(Spring.StiffnessMediumLow,1f),
+                fadeOutSpec=motionTween(Motion.quick))) {
+                SubscriptionCard(source, store, now, { pickSource(source) }, selected = source.id == activeSource, menu = {
+                    SourceMenu(source.label, busy,
+                        refresh = if (source.url.isNotEmpty() && synchronized(SubscriptionRefresh) { source.id !in SubscriptionRefresh.protectedSources })
+                            ({ update { SubscriptionRefresh.refresh(store, source, force = true) } }) else null,
+                        export = { exporting = source; exportConsent = true }, remove = { deleting = source })
+                })
+            }
+        }
+        if (picker == null) item { Column(Modifier.fillMaxWidth().padding(top = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.sm)) { home(allRows) } }
     }
     detail?.let { row -> AlertDialog(onDismissRequest = { detail = null },
         title = { Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -443,35 +463,31 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
         }) { Text("删除") } }, dismissButton = { SecondaryAction(onClick = { deleting = null }) { Text("取消") } }) }
 }
 
-/** A subscription's heading in the node list: traffic, expiry and a ⋯ menu. */
+/** A subscription's ⋯ menu: update, export, delete. */
 @Composable
-private fun SourceHeader(source: Subscription, store: Subscriptions, now: Long, busy: Boolean, first: Boolean,
-                         refresh: (() -> Unit)?, export: () -> Unit, remove: () -> Unit) {
+private fun SourceMenu(label: String, busy: Boolean, refresh: (() -> Unit)?, export: () -> Unit, remove: () -> Unit) {
     val theme = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
-    val usage = source.allowance
-    val left = usage.expires?.let { it * 1000 - now }
-    val facts = listOfNotNull(
-        usage.remaining?.let { "剩余 " + bytes(it) },
-        left?.let { if (it <= 0) "已到期" else "${(it + 86399999) / 86400000} 天后到期" })
-    val alert = subscriptionAlert(source, store, now)
-    Row(Modifier.fillMaxWidth().padding(start = Space.xs, top = if (first) 0.dp else Space.md, bottom = 2.dp),
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(source.label, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-            if (facts.isNotEmpty()) Text(facts.joinToString(" · "), color = if (alert != null) theme.error else theme.onSurfaceVariant,
-                style = MaterialTheme.typography.detail)
+    Box {
+        IconButton({ menu = true }, enabled = !busy, modifier = Modifier.semantics { contentDescription = "管理$label" }) {
+            Text("⋯", style = MaterialTheme.typography.titleLarge, color = theme.onSurfaceVariant)
         }
-        Box {
-            IconButton({ menu = true }, enabled = !busy,
-                modifier = Modifier.semantics { contentDescription = "管理" + source.label }) {
-                Text("⋯", style = MaterialTheme.typography.titleLarge, color = theme.onSurfaceVariant)
-            }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = Shapes.control) {
-                if (refresh != null) DropdownMenuItem(text = { Text("更新订阅") }, onClick = { menu = false; refresh() })
-                DropdownMenuItem(text = { Text("导出节点") }, onClick = { menu = false; export() })
-                DropdownMenuItem(text = { Text("删除", color = theme.error) }, onClick = { menu = false; remove() })
-            }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = Shapes.control) {
+            if (refresh != null) DropdownMenuItem(text = { Text("更新订阅") }, onClick = { menu = false; refresh() })
+            DropdownMenuItem(text = { Text("导出节点") }, onClick = { menu = false; export() })
+            DropdownMenuItem(text = { Text("删除", color = theme.error) }, onClick = { menu = false; remove() })
+        }
+    }
+}
+
+/** The connect page's node list for the subscription in use. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun NodePickerSheet(source: String, bypass: Boolean, close: () -> Unit, onPick: (NodeRow, List<NodeRow>) -> Unit) {
+    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = Shapes.sheet, containerColor = MaterialTheme.colorScheme.background) {
+        Box(Modifier.fillMaxHeight(.86f)) {
+            SubscriptionScreen(bypass, onInvite = {}, picker = source, onPick = onPick) { }
         }
     }
 }
@@ -488,7 +504,7 @@ private fun AddNodeSheet(typing: Boolean, error: String, input: String, label: S
         shape = Shapes.sheet, containerColor = theme.background) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding()
             .padding(start = Space.xl, end = Space.xl, bottom = Space.lg), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-            Text("添加节点", style = MaterialTheme.typography.headlineMedium)
+            Text("添加订阅", style = MaterialTheme.typography.headlineMedium)
             Text("机场订阅、节点链接、二维码都可以", color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(Space.xs))
             if (error.isNotBlank()) Notice(error, true)

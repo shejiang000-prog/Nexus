@@ -199,7 +199,7 @@ internal fun Instrumentation.splitCheck(args: Bundle, result: Bundle) {
             splitLabel("返回",false)
             splitScreen("settings","全局代理")
             clickSplitLabel("返回")
-            clickSplitLabel("节点")
+            clickSplitLabel("订阅")
             splitScreen("row",SplitRouting.SHOES,rows=true)
             result.putString("visual","home toggle reconnected; card, settings and node warning captured")
         }

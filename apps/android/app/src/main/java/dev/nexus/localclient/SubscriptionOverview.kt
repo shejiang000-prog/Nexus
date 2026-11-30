@@ -41,44 +41,69 @@ internal fun subscriptionAlert(source: Subscription, store: Subscriptions, now: 
     }
 }
 
-/** The connect page's subscription cards: what is left, until when, and whether updates work. */
+/** The connect page's card for the subscription in use. */
 @Composable
 internal fun SubscriptionCards(sources: List<Subscription>, store: Subscriptions, now: Long, open: () -> Unit) {
-    val theme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-        for (source in sources) {
-            val usage = source.allowance
-            val fraction = usage.total?.takeIf { it > 0 }?.let { total -> usage.remaining?.toDouble()?.div(total) }
-            val low = usage.remaining != null && (usage.remaining < (1L shl 30) || fraction != null && fraction < 0.1)
-            val left = usage.expires?.let { it * 1000 - now }
-            val soon = left != null && left < 7L * 86400000
-            val failed = store.appearance.getString("error/" + source.id, null) != null
-            NexusCard(onClick = open, onClickLabel = "查看节点") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.md), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                        Text(source.label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
-                            color = theme.onSurfaceVariant, maxLines = 1)
-                        if (left != null) Surface(shape = CircleShape, color = if (soon) palette.dangerSoft else theme.surfaceVariant) {
-                            Text(if (left <= 0) "已到期" else "${(left + 86399999) / 86400000} 天后到期",
-                                Modifier.padding(horizontal = 10.dp, vertical = 3.dp), style = MaterialTheme.typography.labelMedium,
-                                color = if (soon) theme.error else theme.onSurfaceVariant)
-                        }
-                    }
-                    if (usage.remaining != null) Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(bytes(usage.remaining), style = numberStyle.copy(fontSize = 26.sp, lineHeight = 30.sp), fontWeight = FontWeight.SemiBold,
-                            color = if (low) theme.error else theme.onSurface)
-                        Text(if (usage.total != null) "剩余 / 共 " + bytes(usage.total) else "剩余", Modifier.padding(bottom = 4.dp),
-                            color = theme.onSurfaceVariant, style = MaterialTheme.typography.detail)
-                    } else Text("机场没有提供流量信息", color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                    if (fraction != null) {
-                        val shown by animateFloatAsState(fraction.toFloat().coerceIn(0.02f, 1f), motionTween(Motion.emphasized), label = "余量")
-                        Box(Modifier.fillMaxWidth().height(6.dp).background(theme.surfaceVariant, CircleShape)) {
-                            Box(Modifier.fillMaxWidth(shown).fillMaxHeight().background(if (low) theme.error else signal, CircleShape))
-                        }
-                    }
-                    if (failed) Text("更新失败，节点可能不是最新的", color = theme.error, style = MaterialTheme.typography.detail)
+        for (source in sources) SubscriptionCard(source, store, now, open)
+    }
+}
+
+/**
+ * One subscription: what is left, until when, and whether updates work. In the 订阅 list it also
+ * shows whether it is the one in use and a menu.
+ */
+@Composable
+internal fun SubscriptionCard(source: Subscription, store: Subscriptions, now: Long, onClick: () -> Unit,
+                              selected: Boolean? = null, menu: (@Composable () -> Unit)? = null) {
+    val theme = MaterialTheme.colorScheme
+    val usage = source.allowance
+    val fraction = usage.total?.takeIf { it > 0 }?.let { total -> usage.remaining?.toDouble()?.div(total) }
+    val low = usage.remaining != null && (usage.remaining < (1L shl 30) || fraction != null && fraction < 0.1)
+    val left = usage.expires?.let { it * 1000 - now }
+    val soon = left != null && left < 7L * 86400000
+    val failed = store.appearance.getString("error/" + source.id, null) != null
+    val tint by androidx.compose.animation.animateColorAsState(
+        if (selected == true) palette.signal else palette.line, motionTween(Motion.standard), label = "订阅选中边框")
+    Surface(Modifier.fillMaxWidth(), shape = Shapes.card, color = theme.surface,
+        border = androidx.compose.foundation.BorderStroke(if (selected == true) 1.5.dp else Sizes.hairline, tint)) {
+        val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+        Column(Modifier.fillMaxWidth().pressScale(interaction, .97f)
+            .clickable(interaction, androidx.compose.foundation.LocalIndication.current, role = Role.Button, onClick = onClick)
+            .padding(start = Space.lg, end = if (menu != null) Space.xs else Space.lg, top = Space.md, bottom = Space.md),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                if (selected != null) SelectionDot(selected)
+                Column(Modifier.weight(1f)) {
+                    Text(source.label, style = MaterialTheme.typography.titleSmall.copy(fontSize = if (selected != null) 16.sp else 15.sp),
+                        color = if (selected != null) theme.onSurface else theme.onSurfaceVariant, maxLines = 1)
+                    if (selected != null) Text("${source.nodeCount()} 个节点", color = theme.onSurfaceVariant, style = MaterialTheme.typography.detail)
                 }
+                if (left != null) Surface(shape = CircleShape, color = if (soon) palette.dangerSoft else theme.surfaceVariant) {
+                    Text(if (left <= 0) "已到期" else "${(left + 86399999) / 86400000} 天后到期",
+                        Modifier.padding(horizontal = 10.dp, vertical = 3.dp), style = MaterialTheme.typography.labelMedium,
+                        color = if (soon) theme.error else theme.onSurfaceVariant)
+                }
+                menu?.invoke()
+            }
+            Column(Modifier.padding(end = if (menu != null) Space.md else 0.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (usage.remaining != null) Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(bytes(usage.remaining), style = numberStyle.copy(fontSize = 26.sp, lineHeight = 30.sp), fontWeight = FontWeight.SemiBold,
+                        color = if (low) theme.error else theme.onSurface)
+                    Text(if (usage.total != null) "剩余 / 共 " + bytes(usage.total) else "剩余", Modifier.padding(bottom = 4.dp),
+                        color = theme.onSurfaceVariant, style = MaterialTheme.typography.detail)
+                } else Text("机场没有提供流量信息", color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                if (fraction != null) {
+                    val shown by animateFloatAsState(fraction.toFloat().coerceIn(0.02f, 1f), motionTween(Motion.emphasized), label = "余量")
+                    Box(Modifier.fillMaxWidth().height(6.dp).background(theme.surfaceVariant, CircleShape)) {
+                        Box(Modifier.fillMaxWidth(shown).fillMaxHeight().background(if (low) theme.error else signal, CircleShape))
+                    }
+                }
+                if (failed) Text("更新失败，节点可能不是最新的", color = theme.error, style = MaterialTheme.typography.detail)
             }
         }
     }
 }
+
+/** Real nodes only; providers also list traffic and expiry as fake nodes. */
+internal fun Subscription.nodeCount() = (0 until nodes.length()).count { !Usage.isInfo(nodes.getJSONObject(it).optString("name")) }
