@@ -24,7 +24,11 @@ internal data class ProbeResult(val ms: Long, val reason: String, val detail: St
 
 internal data class ProbeSite(val host: String, val path: String, val expected: Int)
 
+/** First response status, and the round trip of a repeat request on the same connection when it worked. */
+private class Answer(val status: Int, val rtt: Long?)
+
 internal object NodeProbe {
+    private const val REPEAT_MS = 3000L
     private val sites = listOf(ProbeSite("cp.cloudflare.com","/generate_204",204), ProbeSite("example.com","/",200))
     private val loopback = InetAddress.getByName("127.0.0.1")
 
@@ -160,16 +164,20 @@ internal object NodeProbe {
         for (site in targets) {
             val start = SystemClock.elapsedRealtime()
             try {
-                val status = coroutineScope {
+                val answer = coroutineScope {
                     Socket().use { socket ->
                         // A blocking TLS or SOCKS read is cancelled by closing its transport.
                         val io = async(Dispatchers.IO) { runCatching { request(socket,port,token,site,factory) } }
-                        withTimeoutOrNull(8000) { io.await().getOrThrow() } ?: throw SocketTimeoutException()
+                        // The repeat request has its own short limit (see request), so it never fails a working node.
+                        withTimeoutOrNull(8000 + REPEAT_MS) { io.await().getOrThrow() } ?: throw SocketTimeoutException()
                     }
                 }
-                val ms = SystemClock.elapsedRealtime()-start
-                details += "${site.host} · HTTP $status · $ms ms"
-                if (status == site.expected) return ProbeResult(ms,"",details.joinToString("\n"))
+                val total = SystemClock.elapsedRealtime()-start
+                // Like Shadowrocket and Clash: the node's latency is the repeat request's round
+                // trip; connecting and handshakes are the first request's cost.
+                val ms = answer.rtt ?: total
+                details += "${site.host} · HTTP ${answer.status} · $ms ms" + if (answer.rtt != null) "（首次连接 $total ms）" else ""
+                if (answer.status == site.expected) return ProbeResult(ms,"",details.joinToString("\n"))
                 reason = "测试地址不可达"
             } catch (e: IOException) {
                 reason = when (e) {
@@ -184,7 +192,7 @@ internal object NodeProbe {
     }
 
     // SOCKS5 with per-batch credentials. Send the destination name to the node for remote DNS.
-    private fun request(socket: Socket, port: Int, token: String, site: ProbeSite, factory: SSLSocketFactory): Int {
+    private fun request(socket: Socket, port: Int, token: String, site: ProbeSite, factory: SSLSocketFactory): Answer {
         socket.connect(InetSocketAddress(loopback,port),8000)
         socket.soTimeout = 8000
         val input = DataInputStream(socket.getInputStream())
@@ -204,19 +212,42 @@ internal object NodeProbe {
         (factory.createSocket(socket,site.host,443,true) as SSLSocket).use { tls ->
             tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
             tls.startHandshake()
-            tls.outputStream.write("GET ${site.path} HTTP/1.1\r\nHost: ${site.host}\r\nConnection: close\r\n\r\n".toByteArray())
+            val out = tls.outputStream
             val response = tls.inputStream.buffered()
-            val headers = java.io.ByteArrayOutputStream()
-            var tail = 0
-            while (headers.size() < 32768) {
-                val b = response.read()
-                if (b < 0) break
-                headers.write(b)
-                tail = (tail shl 8) or b
-                if (tail == 0x0d0a0d0a) return headers.toString("ISO-8859-1").substringBefore('\n')
-                    .split(' ').getOrNull(1)?.toIntOrNull() ?: -1
-            }
-            throw IOException("响应头无效")
+            fun get(close: Boolean) = out.write(("GET ${site.path} HTTP/1.1\r\nHost: ${site.host}\r\nConnection: " +
+                (if (close) "close" else "keep-alive") + "\r\n\r\n").toByteArray())
+            get(false)
+            val (status, reusable) = readResponse(response)
+            if (status != site.expected || !reusable) return Answer(status, null)
+            val start = SystemClock.elapsedRealtime()
+            val again = runCatching { tls.soTimeout = REPEAT_MS.toInt(); get(true); readResponse(response).first }.getOrNull()
+            return Answer(status, if (again == site.expected) SystemClock.elapsedRealtime() - start else null)
         }
+    }
+
+    /** Reads one response; true when its body was consumed and the connection can carry another request. */
+    private fun readResponse(input: java.io.InputStream): Pair<Int, Boolean> {
+        val headers = java.io.ByteArrayOutputStream()
+        var tail = 0
+        while (headers.size() < 32768) {
+            val b = input.read()
+            if (b < 0) break
+            headers.write(b)
+            tail = (tail shl 8) or b
+            if (tail != 0x0d0a0d0a) continue
+            val lines = headers.toString("ISO-8859-1").split("\r\n")
+            val status = lines.first().split(' ').getOrNull(1)?.toIntOrNull() ?: -1
+            fun header(name: String) = lines.drop(1).firstOrNull { it.startsWith("$name:", true) }?.substringAfter(':')?.trim()
+            if (status == 204 || status == 304) return status to true
+            val length = header("content-length")?.toLongOrNull()
+            if (length == null || header("transfer-encoding") != null || length > 1048576) return status to false
+            var left = length
+            while (left > 0) {
+                val skipped = input.skip(left)
+                if (skipped > 0) left -= skipped else if (input.read() < 0) return status to false else left--
+            }
+            return status to true
+        }
+        throw IOException("响应头无效")
     }
 }

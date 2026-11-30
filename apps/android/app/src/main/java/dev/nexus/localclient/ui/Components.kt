@@ -186,42 +186,31 @@ internal fun RegionBadge(region:String,private:Boolean=false) {
         else Text(text,style=numberStyle.copy(fontSize=14.sp),fontWeight=FontWeight.Bold,color=if(private)c.primary else c.onSurface) }
 }
 
-/** Latency colour bands shared by the meter and the node details. */
+/** Latency colours, as Shadowrocket shows them: green, orange, red. */
 @Composable
 internal fun latencyTone(latency:Long?):Color { val c=MaterialTheme.colorScheme; return when {
-    latency==null->c.onSurfaceVariant; latency<FAST_MS->c.primary; latency<SLOW_MS->signalAmber; else->c.onSurfaceVariant } }
+    latency==null->c.onSurfaceVariant; latency<FAST_MS->palette.successText; latency<SLOW_MS->palette.warning; else->c.error } }
 
-// Thresholds for a real request through the node (TLS and one page), not a bare ping.
-internal const val FAST_MS = 600L
-internal const val SLOW_MS = 1200L
-internal fun latencyWord(latency:Long) = when { latency<FAST_MS->"快"; latency<SLOW_MS->"一般"; else->"慢" }
+// Round trip of a request on an open connection through the node (see NodeProbe).
+internal const val FAST_MS = 300L
+internal const val SLOW_MS = 800L
 
 @Composable
 internal fun LatencyMeter(latency:Long?,testing:Boolean=false,failed:Boolean=false) {
     val c=MaterialTheme.colorScheme
-    val good=signal
-    val fair=signalAmber
-    // -1 is "testing", -2 is "untested"; each state keeps its own value while it fades out.
+    // -1 is "testing", -2 is "untested", -3 is "failed"; each state keeps its own value while it fades out.
     val motion=LocalMotion.current
     AnimatedContent(if(testing) -1L else latency ?: if(failed) -3L else -2L,transitionSpec={ fadeThrough(motion) },contentAlignment=Alignment.CenterEnd,label="延迟") { shown ->
-        val latency=shown.takeIf { it>=0 }
-        val bars=when { latency==null->0;latency<FAST_MS/2->4;latency<FAST_MS->3;latency<SLOW_MS->2;else->1 }
-        val tint=when { latency==null->c.outlineVariant;latency<FAST_MS->good;latency<SLOW_MS->fair;else->c.onSurfaceVariant }
-        if(shown==-1L) Text("测试中",Modifier.widthIn(min=56.dp).shimmer(Shapes.pill).padding(horizontal=Space.sm,vertical=Space.xxs),
-            style=MaterialTheme.typography.labelMedium,color=c.onSurfaceVariant,textAlign=TextAlign.Center)
-        else Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(Space.sm)) {
-            // Untested nodes show only the label, leaving the name more room.
-            if(latency!=null) Canvas(Modifier.size(16.dp,14.dp)){ repeat(4){ i ->
-                val w=size.width/4;val h=size.height*(i+1)/4
-                drawRoundRect(if(i<bars)tint else c.outlineVariant,Offset(i*w+w*.15f,size.height-h),androidx.compose.ui.geometry.Size(w*.7f,h),
-                    androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
-            } }
-            if(shown==-3L) Text("不通",style=MaterialTheme.typography.labelLarge,fontWeight=FontWeight.SemiBold,color=c.error)
-            else if(latency==null) Text("未测",style=numberStyle.copy(fontSize=14.sp),fontWeight=FontWeight.SemiBold,color=latencyTone(null))
-            else Column(Modifier.widthIn(min=44.dp),horizontalAlignment=Alignment.End) {
-                Text(latencyWord(latency),style=MaterialTheme.typography.labelLarge,fontWeight=FontWeight.SemiBold,color=latencyTone(latency))
-                Text("$latency ms",style=numberStyle.copy(fontSize=11.sp,lineHeight=13.sp),color=c.onSurfaceVariant)
-            }
+        @Composable fun pill(text:String,tone:Color) = Surface(shape=Shapes.pill,color=tone.copy(alpha=.12f)) {
+            Text(text,Modifier.widthIn(min=52.dp).padding(horizontal=Space.sm,vertical=3.dp),style=numberStyle.copy(fontSize=14.sp,lineHeight=18.sp),
+                fontWeight=FontWeight.SemiBold,color=tone,textAlign=TextAlign.Center,maxLines=1)
+        }
+        when {
+            shown==-1L -> Text("测试中",Modifier.widthIn(min=56.dp).shimmer(Shapes.pill).padding(horizontal=Space.sm,vertical=Space.xxs),
+                style=MaterialTheme.typography.labelMedium,color=c.onSurfaceVariant,textAlign=TextAlign.Center)
+            shown==-3L -> pill("不通",c.error)
+            shown==-2L -> Text("未测",style=MaterialTheme.typography.labelMedium,color=c.outline)
+            else -> pill("$shown ms",latencyTone(shown))
         }
     }
 }

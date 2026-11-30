@@ -296,7 +296,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
                 NodeProbe.run(context,batch) { row,value ->
                     scope.launch(Dispatchers.Main.immediate) { tested++; live = live + (row.favorite to value); probing = probing - row.favorite }
                 }
-                message = "已测 $tested / $total"
+                message = ""
             } catch (e: kotlinx.coroutines.CancellationException) { message = "测试已停止"; throw e }
             catch (_: Exception) { errorMessage = "测试引擎未就绪，请检查网络后重试" }
             finally { busy = false; probeJob = null; probing = emptySet() }
