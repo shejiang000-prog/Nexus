@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.Dp
  * The app's line icons. All share one stroke weight (8.5% of the box) with round caps, drawn
  * in a square box, so they read as one family next to the hand-drawn tab icons.
  */
-internal enum class Glyph { Chevron, Back, Plus, Check, Settings, Down, Up, Bolt, Refresh, Paste, Scan, File, Edit }
+internal enum class Glyph { Chevron, Back, Plus, Check, Settings, Down, Up, Bolt, Refresh, Paste, Scan, File, Edit, Server }
 
 @Composable
 internal fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, size: Dp = Sizes.icon, tint: Color = LocalContentColor.current) {
@@ -62,6 +62,11 @@ internal fun DrawScope.drawGlyph(glyph: Glyph, ink: Color) {
         Glyph.Edit -> {
             drawPath(path(.16f to .84f, .2f to .64f, .64f to .2f, .8f to .36f, .36f to .8f).apply { close() }, ink, style = pen)
             line(.54f, .3f, .7f, .46f)
+        }
+        Glyph.Server -> for (y in listOf(.12f, .56f)) {
+            drawRoundRect(ink, Offset(w * .1f, w * y), androidx.compose.ui.geometry.Size(w * .8f, w * .32f),
+                androidx.compose.ui.geometry.CornerRadius(w * .08f), style = pen)
+            drawCircle(ink, w * .05f, Offset(w * .28f, w * (y + .16f)))
         }
         Glyph.Settings -> for (i in 0..1) {
             val y = w * (if (i == 0) .3f else .7f); val x = w * (if (i == 0) .68f else .38f)

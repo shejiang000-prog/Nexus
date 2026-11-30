@@ -184,7 +184,7 @@ class MainActivity : ComponentActivity() {
                         })
                         if(message.isNotEmpty()) Text(message,color=colors.error)
                     }
-                    "节点" -> SubscriptionScreen(bypass,addInitially=addSubscription,manageSource=manageSource,onManageOpened={manageSource=null},onInvite={page="领取"},onV2Link=::acceptV2Link,onSelected={choose(it.favorite);page="连接"},onImported={choice=prefs.getString("simple-node",null)},onPick={row,all ->
+                    "节点" -> SubscriptionScreen(bypass,addInitially=addSubscription,manageSource=manageSource,onManageOpened={manageSource=null},onInvite={page="领取"},onV2Link=::acceptV2Link,onSelected={choose(it.favorite);page="连接"},onImported={choice=prefs.getString("simple-node",null)},onServer={page="我的服务器"},onPick={row,all ->
                         choose(row.favorite);page="连接"
                         if(tunnel.active) switchConnection(subscriptionRequest(this,row,all,"1.1.1.1",false))
                     }) { _ ->
@@ -194,7 +194,6 @@ class MainActivity : ComponentActivity() {
                                     deviceKey=node.key;message="";page="设备信息"
                                 }
                             }
-                            ListRow("用自己的服务器搭节点","有一台海外 VPS 就行",GroupPlace.Single) { page="我的服务器" }
                         }
                     }
                     "我的服务器" -> SimpleServer({choose(it.key)}, {page="服务器高级"})

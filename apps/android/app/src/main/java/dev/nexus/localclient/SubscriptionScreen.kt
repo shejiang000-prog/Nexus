@@ -126,7 +126,7 @@ internal fun rememberDefaultPhysical(connectivity: ConnectivityManager): Network
 }
 
 @Composable
-internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAutomatic:(Boolean,List<NodeRow>)->Unit={_,_->}, addInitially: Boolean = false, manageSource: String? = null, onManageOpened: () -> Unit = {}, onInvite: () -> Unit, onV2Link:(String)->Boolean={false}, onSelected: (NodeRow) -> Unit = {}, onImported: () -> Unit = {}, onPick: (NodeRow,List<NodeRow>) -> Unit = { _,_ -> }, home: @Composable (List<NodeRow>) -> Unit) {
+internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAutomatic:(Boolean,List<NodeRow>)->Unit={_,_->}, addInitially: Boolean = false, manageSource: String? = null, onManageOpened: () -> Unit = {}, onInvite: () -> Unit, onV2Link:(String)->Boolean={false}, onSelected: (NodeRow) -> Unit = {}, onImported: () -> Unit = {}, onPick: (NodeRow,List<NodeRow>) -> Unit = { _,_ -> }, onServer: (() -> Unit)? = null, home: @Composable (List<NodeRow>) -> Unit) {
     val context = LocalContext.current
     val store = remember { Subscriptions(context) }
     val scope = rememberCoroutineScope()
@@ -431,6 +431,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
         manual = { manualInput = true; errorMessage = "" },
         submit = { importAndTest(input) },
         invite = { adding=false;onInvite() },
+        server = onServer?.let { go -> { adding = false; input = ""; errorMessage = ""; go() } },
         close = { adding = false; input = ""; errorMessage = "" })
     if (exportConsent) AlertDialog(onDismissRequest = { exportConsent = false; exporting = null },
         title = { Text("导出节点连接凭据？") },text = { Text("所选文件将包含明文节点凭据。请保存到受信任的位置。") },
@@ -481,7 +482,7 @@ private fun SourceHeader(source: Subscription, store: Subscriptions, now: Long, 
 private fun AddNodeSheet(typing: Boolean, error: String, input: String, label: String,
                          onInput: (String) -> Unit, onLabel: (String) -> Unit,
                          paste: () -> Unit, scan: () -> Unit, file: () -> Unit, manual: () -> Unit,
-                         submit: () -> Unit, invite: () -> Unit, close: () -> Unit) {
+                         submit: () -> Unit, invite: () -> Unit, server: (() -> Unit)?, close: () -> Unit) {
     val theme = MaterialTheme.colorScheme
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = Shapes.sheet, containerColor = theme.background) {
@@ -502,6 +503,7 @@ private fun AddNodeSheet(typing: Boolean, error: String, input: String, label: S
                     label = { Text("起个名字（可选）") })
                 PrimaryAction(submit, Modifier.fillMaxWidth(), enabled = input.isNotBlank()) { Text("导入") }
             } }
+            if (server != null) AddChoice(Glyph.Server, "用自己的服务器搭", "有一台海外 VPS，填 IP 和密码就行", false, server)
             TextButton(invite, Modifier.align(androidx.compose.ui.Alignment.CenterHorizontally)) {
                 Text("收到了设备邀请？", color = theme.onSurfaceVariant)
             }
