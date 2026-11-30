@@ -424,10 +424,54 @@ fn check_tun_support() -> Result<(), &'static str> {
     result
 }
 
+fn show_window(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// The notification-area icon: click to open, right-click for 打开 / 退出.
+fn tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let open = MenuItem::with_id(app, "open", "打开 Nexus", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 Nexus", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut builder = TrayIconBuilder::with_id("main")
+        .tooltip("Nexus")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                show_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let cleanup = match args.next() {
-        None => false,
+        // Nexus keeps running in the tray after its window is closed; opening it
+        // again shows that window instead of starting a second copy.
+        None => {
+            if import_link::wake() {
+                std::process::exit(0);
+            }
+            false
+        }
         Some(arg) if arg == "--cleanup" && args.next().is_none() => true,
         // Windows passes a clicked nexus:// link as the only argument.
         Some(arg) if args.next().is_none() && arg.to_str().is_some_and(|s| s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("nexus://"))) => {
@@ -454,7 +498,16 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             import_link::listen(app.handle().clone());
+            tray(app)?;
             Ok(())
+        })
+        // The close button hides the window; Nexus stays in the tray and keeps
+        // the connection. 「退出 Nexus」 in the tray menu quits.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             start_core,

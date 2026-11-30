@@ -115,6 +115,19 @@ pub(super) fn hand_over(link: &str) -> bool {
     delivered
 }
 
+/// A plain second launch: asks the running Nexus to show its window. Returns true
+/// when one was running and this process should exit.
+pub(super) fn wake() -> bool {
+    let name = wide(EVENT_NAME);
+    let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+    if event == 0 {
+        return false;
+    }
+    let woke = unsafe { SetEvent(event) } != 0;
+    unsafe { CloseHandle(event) };
+    woke
+}
+
 /// Waits for links handed over by later processes and brings the window forward.
 pub(super) fn listen(app: AppHandle) {
     let name = wide(EVENT_NAME);

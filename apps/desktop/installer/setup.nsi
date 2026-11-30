@@ -188,7 +188,7 @@ Var Ticket
   permission_failed:
     !insertmacro Fail "安装或卸载需要管理员权限。"
   cleanup_failed:
-    !insertmacro Fail "请先断开并退出 Nexus，然后重试。当前用户的恢复尚未完成。"
+    !insertmacro Fail "请先退出 Nexus（右下角 Nexus 图标右键 → 退出 Nexus），然后重试。当前用户的恢复尚未完成。"
 !macroend
 Function .onInit
   !insertmacro Begin ""
@@ -326,7 +326,7 @@ Section "Nexus"
   restore_service:
     !insertmacro Run "$INSTDIR\app\nexus-tun-helper.exe" "--install-service" failed
   failed:
-    !insertmacro Fail "安装未完成。请关闭 Nexus 后使用同一安装程序重试恢复。"
+    !insertmacro Fail "安装未完成。请退出 Nexus（右下角图标右键 → 退出 Nexus）后，用同一安装程序重试。"
   busy:
     !insertmacro Fail "另一个会话正在使用 Nexus，请先退出。"
   outstanding:

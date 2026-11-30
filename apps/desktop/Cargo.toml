@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 # generate_context! uses this existing Tauri dependency for plugin config.
 serde_json = "=1.0.154"
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
 
 [build-dependencies]
