@@ -218,6 +218,7 @@ internal fun ConnectionHome(state:TunnelState,first:Boolean,enabled:Boolean,node
         }
     }
     val details:@Composable (Boolean)->Unit={ short ->
+        overview?.invoke()
         CurrentNode(region,displayName(node).ifBlank{"选择节点"},nodeInfo,latency,region=="NX" || region=="V2",pick,failed)
         ModeSwitch(bypass,mode)
         if (!short || !on) AnimatedContent(if(bypass && state.shoes)SplitRouting.SHOES else if(bypass)"国内网站直接访问，其余走加密通道" else "所有网站都走当前节点",
@@ -235,7 +236,6 @@ internal fun ConnectionHome(state:TunnelState,first:Boolean,enabled:Boolean,node
             val (text,error)=if(notice.isNotBlank()) notice to failed else lastNotice
             Notice(text,error)
         }
-        if(overview!=null){Spacer(Modifier.height(Space.xs));overview()}
     }
     // A faint wash of the state colour behind the dial; it fades between states with the dial.
     var dialCentre by remember { mutableFloatStateOf(-1f) }

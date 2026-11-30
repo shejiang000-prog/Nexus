@@ -227,7 +227,7 @@ class MainActivity : ComponentActivity() {
                                 latency=shownRow?.let { catalog?.results?.get(it.favorite) }?.takeIf {it.ok}?.ms,
                                 failed=shownRow?.let { catalog?.results?.get(it.favorite) }?.ok==false && !tunnel.active,
                                 overview=catalog?.takeIf { shownV2==null && it.sources.isNotEmpty() }?.let { data -> {
-                                    SubscriptionAlerts(data.sources,store,System.currentTimeMillis()) { addSubscription=false;page="节点" }
+                                    SubscriptionCards(data.sources,store,System.currentTimeMillis()) { addSubscription=false;page="节点" }
                                 } })
                         }
                     }
