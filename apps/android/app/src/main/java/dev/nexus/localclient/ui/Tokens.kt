@@ -90,13 +90,13 @@ internal object Sizes {
     val buttonHeight = 50.dp
     val compactHeight = 40.dp
     /** The connection dial and its centre button. */
-    val dial = 148.dp
-    val dialCore = 80.dp
+    val dial = 168.dp
+    val dialCore = 88.dp
     /** Height of segmented controls. */
     val segment = 40.dp
     val icon = 22.dp
     val smallIcon = 16.dp
-    val badge = 36.dp
+    val badge = 32.dp
     val hairline = 1.dp
 }
 

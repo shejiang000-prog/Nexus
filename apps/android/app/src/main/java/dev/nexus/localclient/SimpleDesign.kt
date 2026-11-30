@@ -9,6 +9,8 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
@@ -236,12 +238,14 @@ internal fun ConnectionHome(state:TunnelState,first:Boolean,enabled:Boolean,node
         if(overview!=null){Spacer(Modifier.height(Space.xs));overview()}
     }
     // A faint wash of the state colour behind the dial; it fades between states with the dial.
+    var dialCentre by remember { mutableFloatStateOf(-1f) }
     val wash by animateColorAsState(link.tone().copy(alpha=when(link){Link.On->.10f;Link.Busy,Link.Failed->.07f;Link.Idle->0f}),
         motionTween(Motion.emphasized),label="页面底色")
     BoxWithConstraints(Modifier.fillMaxSize().drawBehind {
         if(wash.alpha>0f) {
             val wide=size.width>=480.dp.toPx() && size.width>size.height
-            val centre=androidx.compose.ui.geometry.Offset(if(wide) size.width*.25f else size.width/2,Sizes.dial.toPx()/2+Space.xs.toPx())
+            val centre=androidx.compose.ui.geometry.Offset(if(wide) size.width*.25f else size.width/2,
+                if(!wide && dialCentre>=0f) dialCentre else Sizes.dial.toPx()/2+Space.xs.toPx())
             drawCircle(Brush.radialGradient(listOf(wash,wash.copy(alpha=wash.alpha*.4f),Color.Transparent),centre,size.width*.8f),size.width*.8f,centre)
         }
     }){
@@ -252,7 +256,18 @@ internal fun ConnectionHome(state:TunnelState,first:Boolean,enabled:Boolean,node
             horizontalArrangement=Arrangement.spacedBy(Space.md)) {
             Column(Modifier.weight(.8f).verticalScroll(rememberScrollState())){dial(diameter)}
             Column(Modifier.weight(1.35f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(Space.xs)){details(short)}
-        } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=Space.page,vertical=Space.xs),
-            verticalArrangement=Arrangement.spacedBy(Space.sm)){dial(diameter);details(short)}
+        } else {
+            // The dial sits in the middle of the free space; the node and mode stay near the thumb.
+            val scroll=rememberScrollState()
+            val half=with(androidx.compose.ui.platform.LocalDensity.current){ (Space.lg+diameter/2).toPx() }
+            Column(Modifier.fillMaxSize().verticalScroll(scroll).heightIn(min=maxHeight).padding(horizontal=Space.page,vertical=Space.sm),
+                verticalArrangement=Arrangement.SpaceBetween){
+                Spacer(Modifier.height(0.dp))
+                Box(Modifier.fillMaxWidth().padding(vertical=Space.lg).onGloballyPositioned {
+                    dialCentre=it.boundsInParent().top+half-scroll.value
+                }){dial(diameter)}
+                Column(Modifier.fillMaxWidth().padding(bottom=Space.sm),verticalArrangement=Arrangement.spacedBy(Space.sm)){details(short)}
+            }
+        }
     }
 }

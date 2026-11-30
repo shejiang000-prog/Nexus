@@ -370,7 +370,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
             val problem=problems?.get(row.favorite)
             val metric=metrics[row.favorite]
             val usable=type in CompatEngine.types && problems!=null && problem==null
-            val info=listOfNotNull(metric?.takeUnless { it.ok }?.let { "连不上：" + it.reason },problem?.let { if(it=="信息") it else "无法使用：$it" },
+            val info=listOfNotNull(problem?.let { if(it=="信息") it else "无法使用：$it" },
                 SplitRouting.SHOES.takeIf {bypass && type in ShoesEngine.types && usable}).joinToString(" · ")
             val grouped=sort=="默认"
             val starts=grouped && (index==0 || visible[index-1].source.id!=row.source.id)
