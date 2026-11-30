@@ -27,6 +27,11 @@ internal class NexusPalette(
     val warning: Color, val warningSoft: Color,
     /** Failed connection, quota exhausted, destructive actions. */
     val danger: Color, val dangerSoft: Color,
+    /** Connected: the dial's fill, its gradient partner, a tint and readable text. */
+    val success: Color = Color(0xFF12B76A), val successDeep: Color = Color(0xFF0BA5A4),
+    val successSoft: Color = Color(0xFF12B76A).copy(alpha = .12f), val successText: Color = Color(0xFF07804F),
+    /** Soft card shadows. */
+    val shadow: Color = Color(0xFF1B3A6B).copy(alpha = .16f),
 )
 
 /**

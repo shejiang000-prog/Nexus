@@ -13,6 +13,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -54,7 +55,8 @@ internal fun SimpleShell(page:String,navigate:(String)->Unit,back:()->Unit,conte
         }
         frameProgress(if(motion)Motion.emphasized else Motion.reduced){progress=enterCurve.transform(it)}
     }
-    Scaffold(containerColor=c.background,topBar={
+    Scaffold(Modifier.background(Brush.verticalGradient(0f to Color(0xFFE4EDFF),.45f to c.background)),
+        containerColor=Color.Transparent,topBar={
         Row(Modifier.fillMaxWidth().statusBarsPadding().heightIn(min=52.dp).padding(horizontal=Space.page),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
             if(shown=="连接") Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(Space.sm)){
@@ -68,8 +70,10 @@ internal fun SimpleShell(page:String,navigate:(String)->Unit,back:()->Unit,conte
                 Text(title ?: "返回",color=c.onSurface,style=if(title!=null) MaterialTheme.typography.titleLarge else MaterialTheme.typography.labelLarge)
             }
         }
-    },bottomBar={if(shown in tabs) Column(Modifier.background(c.surface).navigationBarsPadding()){
-        HorizontalDivider(color=c.outlineVariant)
+    },bottomBar={if(shown in tabs) Column(Modifier
+        .shadow(18.dp,androidx.compose.foundation.shape.RoundedCornerShape(topStart=Radius.lg,topEnd=Radius.lg),ambientColor=palette.shadow,spotColor=palette.shadow)
+        .background(c.surface,androidx.compose.foundation.shape.RoundedCornerShape(topStart=Radius.lg,topEnd=Radius.lg))
+        .navigationBarsPadding().padding(top=Space.xs)){
         Row {tabs.forEachIndexed{i,label->val selected=shown==label
             val pill by animateDpAsState(if(selected) 60.dp else 28.dp,motionSpring(Spring.StiffnessMediumLow,.5f),label="标签胶囊宽度")
             val fill by animateColorAsState(if(selected) signalSoft else signalSoft.copy(alpha=0f),motionTween(Motion.standard),label="标签胶囊颜色")
@@ -118,8 +122,8 @@ internal fun StatusPill(link:Link,status:String) {
     val c=MaterialTheme.colorScheme
     val p=palette
     val spec=motionTween<Color>(Motion.emphasized)
-    val container by animateColorAsState(when(link){Link.On->p.signalSoft;Link.Busy->p.warningSoft;Link.Failed->p.dangerSoft;Link.Idle->c.surfaceVariant},spec,label="状态底色")
-    val ink by animateColorAsState(when(link){Link.On->c.primary;Link.Busy->p.warning;Link.Failed->p.danger;Link.Idle->c.onSurfaceVariant},spec,label="状态文字")
+    val container by animateColorAsState(when(link){Link.On->p.successSoft;Link.Busy->p.warningSoft;Link.Failed->p.dangerSoft;Link.Idle->c.surfaceVariant},spec,label="状态底色")
+    val ink by animateColorAsState(when(link){Link.On->p.successText;Link.Busy->p.warning;Link.Failed->p.danger;Link.Idle->c.onSurfaceVariant},spec,label="状态文字")
     val dot by animateColorAsState(link.tone(),spec,label="状态点")
     val pulse by rememberPulse(link==Link.Busy)
     val motion=LocalMotion.current

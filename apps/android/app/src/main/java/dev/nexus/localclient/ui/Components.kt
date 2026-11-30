@@ -50,8 +50,8 @@ internal fun Modifier.pressScale(interaction:InteractionSource,pressed:Float=.95
 internal fun NexusCard(modifier:Modifier=Modifier,onClick:(()->Unit)?=null,onClickLabel:String?=null,
                        color:Color=MaterialTheme.colorScheme.surface,content:@Composable ColumnScope.()->Unit) {
     val interaction=remember { MutableInteractionSource() }
-    Surface(modifier.then(if(onClick!=null) Modifier.pressScale(interaction,.965f) else Modifier),shape=Shapes.card,color=color,
-        border=BorderStroke(Sizes.hairline,palette.line)) {
+    Surface(modifier.then(if(onClick!=null) Modifier.pressScale(interaction,.965f) else Modifier)
+        .shadow(8.dp,Shapes.card,ambientColor=palette.shadow,spotColor=palette.shadow),shape=Shapes.card,color=color) {
         Column(if(onClick==null) Modifier else Modifier.clickable(interaction,LocalIndication.current,role=Role.Button,
             onClickLabel=onClickLabel,onClick=onClick),content=content)
     }
