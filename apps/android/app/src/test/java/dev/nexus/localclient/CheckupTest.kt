@@ -43,6 +43,9 @@ class CheckupTest {
         assertEquals(Check.WARN, vpn.last().state)
         assertTrue(vpn.last().detail.contains("另一个 VPN"))
 
+        val unsupported = Checkup.lines(CheckupResult(network = true, unsupported = "ECH 暂不支持"), "US 1", false, null, false)
+        assertTrue(unsupported.last().detail.contains("用不了这个节点（ECH 暂不支持）"))
+
         val report = Checkup.report(Checkup.lines(CheckupResult(), null, false, null, false))
         assertTrue(report.startsWith("【一键体检】\n✗ 本机网络："))
         assertTrue(report.contains("! 节点：还没选节点"))

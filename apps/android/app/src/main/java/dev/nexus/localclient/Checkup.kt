@@ -31,7 +31,7 @@ import javax.net.ssl.HttpsURLConnection
 internal data class CheckupResult(
     val network: Boolean = false, val skew: Long? = null, val dns: Boolean? = null, val reach: Boolean? = null,
     val handshake: Boolean? = null, val latency: Long? = null, val quic: Boolean = false, val udpBlocked: Boolean = false,
-    val through: Boolean? = null, val otherVpn: Boolean = false,
+    val through: Boolean? = null, val otherVpn: Boolean = false, val unsupported: String? = null,
 )
 
 internal enum class Check { OK, WARN, FAIL, TESTING }
@@ -77,6 +77,18 @@ internal object Checkup {
         return cm.activeNetwork?.takeIf { !tunnel.active }?.let { it to true }
     }
 
+    /** The node's server name and port, read from the outbound a connection would use. */
+    private fun endpoint(node: org.json.JSONObject): Pair<String, Int>? = runCatching {
+        val out = CompatEngine.outbound(node)
+        out.optJSONObject("shoesClient")?.let { client ->
+            return@runCatching out.getString("bootstrap") to client.getString("address").substringAfterLast(':').toInt()
+        }
+        val settings = out.getJSONObject("settings")
+        val server = settings.takeIf { it.has("address") } ?: settings.optJSONArray("vnext")?.optJSONObject(0)
+            ?: settings.optJSONArray("servers")?.optJSONObject(0) ?: return@runCatching null
+        server.getString("address").removeSurrounding("[", "]") to server.getInt("port")
+    }.getOrNull()
+
     private suspend fun probe(context: Context, row: NodeRow): ProbeResult? {
         var found: ProbeResult? = null
         NodeProbe.run(context, listOf(row)) { _, value -> found = value }
@@ -104,8 +116,10 @@ internal object Checkup {
         val through = if (tunnel.vpn && !tunnel.waiting) async(Dispatchers.IO) { through(context) } else null
         var result = CheckupResult(otherVpn = otherVpn)
         if (row != null && !tunnel.active && !otherVpn) withContext(Dispatchers.IO) {
-            val host = row.node.optString("server").removeSurrounding("[", "]")
-            val port = row.node.optInt("port", row.node.optInt("server_port"))
+            val (host, port) = endpoint(row.node) ?: run {
+                result = result.copy(unsupported = CompatEngine.problem(row.node) ?: "节点参数不完整")
+                return@withContext
+            }
             val quic = row.type.lowercase() in udpTypes
             result = result.copy(quic = quic)
             val address = runCatching { nodeAddress(network, host) }.getOrNull()
@@ -159,7 +173,8 @@ internal object Checkup {
             node == null -> add(CheckLine(Check.WARN, "节点", "还没选节点。先添加订阅，或领取朋友的邀请。"))
             connected -> Unit
             r.otherVpn -> add(CheckLine(Check.WARN, title, "另一个 VPN（比如 v2rayNG）正在运行，没法单独检查节点。先关掉它再体检一次。"))
-            private ->add(CheckLine(Check.WARN, title, "私人节点要连上之后才能检查。"))
+            r.unsupported != null -> add(CheckLine(Check.FAIL, title, "Nexus 用不了这个节点（${r.unsupported}），换一个节点试试。"))
+            private -> add(CheckLine(Check.WARN, title, "私人节点要连上之后才能检查。"))
             r.dns == false -> add(CheckLine(Check.FAIL, title, "节点的域名解析不了。先更新订阅；还不行就换个网络（比如切到移动数据）试试。"))
             r.reach == false -> add(CheckLine(Check.FAIL, title, "连不上节点的服务器。这个节点可能挂了或 IP 被封了，换一个节点试试。"))
             r.handshake == false -> add(CheckLine(Check.FAIL, title, when {
