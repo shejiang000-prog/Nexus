@@ -453,6 +453,21 @@ function formatBytes(bytes) {
   return amount.toLocaleString("zh-CN", {maximumFractionDigits:1}) + " " + units[index];
 }
 
+// Subscriptions start folded; the ones the user opened stay open.
+const openSubs = new Set((() => { try { return JSON.parse(localStorage.getItem("openSubscriptions")) || []; } catch { return []; } })());
+function setOpen(group, open) {
+  group.classList.toggle("open", open);
+  group.querySelector(".sub-toggle").setAttribute("aria-expanded", String(open));
+  group.querySelector(".sub-body").inert = !open;
+  if (open) openSubs.add(group.dataset.id); else openSubs.delete(group.dataset.id);
+  localStorage.setItem("openSubscriptions", JSON.stringify([...openSubs]));
+}
+function showChip(element, text, warn) {
+  element.hidden = !text;
+  element.textContent = text;
+  element.classList.toggle("warn", warn);
+}
+
 function showGroups() {
   const groupTemplate = $("group-template").content.firstElementChild;
   const nodeTemplate = $("node-template").content.firstElementChild;
@@ -461,18 +476,18 @@ function showGroups() {
     const group = groupTemplate.cloneNode(true);
     group.dataset.id = sub.id;
     group.querySelector(".group-name").textContent = sub.name;
-    const meta = [];
-    let warn = false;
-    if (sub.remaining !== null && sub.remaining >= 0) { meta.push("剩余 " + formatBytes(sub.remaining)); warn ||= sub.remaining < 1024 ** 3; }
-    if (sub.expire > 0) {
-      const end = new Date(sub.expire * 1000);
-      if (!Number.isNaN(end.valueOf())) { meta.push(end.toLocaleDateString("zh-CN") + " 到期"); warn ||= end - Date.now() < 7 * 864e5; }
-    }
-    const metaElement = group.querySelector(".group-meta");
-    metaElement.textContent = meta.join(" · ");
-    metaElement.classList.toggle("warn", warn);
+    group.querySelector(".sub-count").textContent = sub.nodes.length + " 个节点";
+    const hasQuota = sub.remaining !== null && sub.remaining >= 0;
+    showChip(group.querySelector(".quota"), hasQuota ? "剩余流量 " + formatBytes(sub.remaining) : "", hasQuota && sub.remaining < 1024 ** 3);
+    const end = new Date(sub.expire * 1000);
+    const days = Math.ceil((end - Date.now()) / 864e5);
+    const expiry = !(sub.expire > 0) || Number.isNaN(end.valueOf()) ? ""
+      : days <= 0 ? "已到期" : end.toLocaleDateString("zh-CN") + " 到期" + (days <= 30 ? "（还剩 " + days + " 天）" : "");
+    showChip(group.querySelector(".expiry"), expiry, days < 7);
     group.querySelector(".group-nodes").setAttribute("aria-label", sub.name);
-    group.querySelector(".probe").addEventListener("click", event => probe(event.currentTarget, {subscriptionId:sub.id}));
+    group.querySelector(".sub-toggle").addEventListener("click", () => setOpen(group, !group.classList.contains("open")));
+    setOpen(group, openSubs.has(sub.id));
+    group.querySelector(".probe").addEventListener("click", event => { setOpen(group, true); probe(event.currentTarget, {subscriptionId:sub.id}); });
     group.querySelector(".refresh").addEventListener("click", () => manage("update_subscription", {id:sub.id}));
     group.querySelector(".delete").addEventListener("click", () => {
       deletingId = sub.id;
@@ -493,6 +508,7 @@ function showGroups() {
     return group;
   });
   $("sub-groups").replaceChildren(...groups);
+  for (const id of [...openSubs]) if (!catalog.some(sub => sub.id === id)) openSubs.delete(id);
   nodeControls();
 }
 

@@ -461,6 +461,26 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// The page is laid out for 440x740. Scale the window and its page together, up to 1.2x,
+/// as far as the screen's work area allows, so text is easier to read.
+fn fit_window(app: &tauri::App) {
+    use tauri::Manager;
+    let Some(window) = app.get_webview_window("main") else { return };
+    let zoom = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|monitor| {
+            let height = f64::from(monitor.work_area().size.height) / monitor.scale_factor();
+            ((height - 24.0) / 740.0).clamp(1.0, 1.2)
+        })
+        .unwrap_or(1.0);
+    if window.set_zoom(zoom).is_ok() {
+        let _ = window.set_size(tauri::LogicalSize::new(440.0 * zoom, 740.0 * zoom));
+        let _ = window.center();
+    }
+}
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let cleanup = match args.next() {
@@ -497,6 +517,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            fit_window(app);
             import_link::listen(app.handle().clone());
             tray(app)?;
             Ok(())

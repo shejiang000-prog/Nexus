@@ -27,7 +27,7 @@
 
 <header class="top" data-tauri-drag-region>
   <div class="brand" data-tauri-drag-region><img src="nexus-logo.svg" alt="" width="22" height="22" data-tauri-drag-region><span data-tauri-drag-region>Nexus</span></div>
-  <nav aria-label="主要导航"><span class="nav-pill" aria-hidden="true"></span><a href="#home">连接</a><a href="#nodes">节点</a><a href="#settings">设置</a></nav>
+  <nav aria-label="主要导航"><span class="nav-pill" aria-hidden="true"></span><a href="#home">连接</a><a href="#nodes">订阅</a><a href="#settings">设置</a></nav>
   <div class="window-controls">
     <button type="button" id="win-min" aria-label="最小化"><svg class="icon"><use href="#i-min"/></svg></button>
     <button type="button" id="win-close" class="close" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button>
@@ -80,7 +80,7 @@
 </section>
 
 <section id="nodes" hidden aria-labelledby="nodes-title">
-  <h1 id="nodes-title" class="sr-only" tabindex="-1">节点</h1>
+  <h1 id="nodes-title" class="sr-only" tabindex="-1">订阅</h1>
   <p id="selected-hint" class="hint"></p>
   <div class="group">
     <div class="group-head"><span class="group-name">私人节点</span><small class="group-meta"></small>
@@ -113,14 +113,18 @@
   <button type="button" id="show-import" class="btn wide"><svg class="icon"><use href="#i-plus"/></svg>添加订阅</button>
 
   <template id="group-template">
-    <div class="group">
+    <div class="group sub">
       <div class="group-head">
-        <span class="group-name"></span><small class="group-meta"></small>
+        <button type="button" class="sub-toggle" aria-expanded="false">
+          <svg class="icon fold" aria-hidden="true"><use href="#i-arrow"/></svg>
+          <span class="sub-title"><span class="group-name"></span><span class="sub-count"></span></span>
+          <span class="sub-meta"><span class="chip quota" hidden></span><span class="chip expiry" hidden></span></span>
+        </button>
         <button type="button" class="icon-btn probe" aria-label="测试延迟"><svg class="icon"><use href="#i-bolt"/></svg></button>
         <button type="button" class="icon-btn refresh" aria-label="刷新订阅"><svg class="icon"><use href="#i-refresh"/></svg></button>
         <button type="button" class="icon-btn delete" aria-label="删除订阅"><svg class="icon"><use href="#i-trash"/></svg></button>
       </div>
-      <div class="group-nodes" role="radiogroup"></div>
+      <div class="sub-body"><div class="group-nodes" role="radiogroup"></div></div>
     </div>
   </template>
   <template id="node-template">
