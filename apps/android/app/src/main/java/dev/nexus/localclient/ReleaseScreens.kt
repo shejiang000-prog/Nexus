@@ -191,9 +191,10 @@ internal fun AboutScreen(onFeedback:()->Unit={}){
 
 /** Typed feedback, sent to the inbox only when the user presses 发送. */
 @Composable
-internal fun FeedbackScreen(){
+internal fun FeedbackScreen(draft:String="",draftUsed:()->Unit={}){
     val c=MaterialTheme.colorScheme
-    var message by remember {mutableStateOf("")}
+    var message by remember {mutableStateOf(draft.take(Feedback.MAX_BODY))}
+    LaunchedEffect(Unit){draftUsed()}
     var contact by remember {mutableStateOf("")}
     var sending by remember {mutableStateOf(false)}
     var sendStatus by remember {mutableStateOf("会一起发送 App 版本和系统版本")}

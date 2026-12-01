@@ -300,6 +300,7 @@ func command() (result string) {
 		SubscriptionID string  `json:"subscriptionId"`
 		V2             *bool   `json:"v2"`
 		NodeID         string  `json:"nodeId"`
+		HTTPPort       int     `json:"httpPort"`
 	}
 	if err != nil || len(line) > maxCommand || json.Unmarshal(line, &req) != nil {
 		return "invalid_request"
@@ -310,6 +311,14 @@ func command() (result string) {
 		return ownerCommand(line)
 	case "feedback":
 		return feedbackCommand(line)
+	case "checkup":
+		v2 := req.V2 != nil && *req.V2
+		noNode := req.SubscriptionID == "" && req.NodeID == ""
+		if req.HTTPPort < 0 || req.HTTPPort > 65535 || v2 && !noNode ||
+			!noNode && (!validSourceID(req.SubscriptionID) || !validSourceID(req.NodeID)) {
+			return "invalid_request"
+		}
+		return checkup(req.SubscriptionID, req.NodeID, v2, req.HTTPPort)
 	case "probe_nodes":
 		if req.V2 != nil && (!*req.V2 || req.SubscriptionID != "") || req.V2 == nil && !validSourceID(req.SubscriptionID) {
 			return "invalid_request"

@@ -373,3 +373,24 @@ dialog .btn.primary { background: var(--signal); color: #fff; border-color: tran
   .nav-pill, .seg-pill { outline: 2px solid CanvasText; }
   .dial-ring { background: CanvasText; }
 }
+
+/* One-click checkup */
+.checks { margin: 0; padding: 0; list-style: none; }
+.checks:empty { display: none; }
+.check { align-items: flex-start; animation: rise .35s var(--ease) both; animation-delay: calc(var(--i, 0) * 50ms); }
+.check .row-text small { white-space: normal; line-height: 1.5; }
+.check-mark { flex: none; width: 18px; height: 18px; margin-top: 2px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); }
+.check.testing .check-mark { border-color: #fff; border-right-color: transparent; animation: spin .9s linear infinite; }
+.check.ok .check-mark { border-color: transparent; background: var(--good); animation: pop-in .4s var(--spring); }
+.check.warn .check-mark { border-color: transparent; background: var(--fair); }
+.check.fail .check-mark { border-color: transparent; background: var(--bad); }
+.check-mark { display: grid; place-items: center; color: #10213F; font-size: 11px; font-weight: 800; line-height: 1; }
+.check.ok .check-mark::after { content: "✓"; }
+.check.warn .check-mark::after { content: "!"; }
+.check.fail .check-mark::after { content: "×"; font-size: 13px; }
+.check.warn small { color: var(--fair); }
+.check.fail small { color: var(--bad); }
+.check .btn { flex: none; align-self: center; }
+.checkup-summary { margin: 12px 4px 0; font-size: 13px; font-weight: 600; }
+.checkup-actions { margin-top: 12px; }
+#feedback-check { display: block; margin: -4px 0 8px; color: #fff; font-size: 12px; text-align: center; text-decoration: underline; text-underline-offset: 3px; }

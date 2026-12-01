@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
             if (tunnel.vpn) startService(Intent(this, TunnelService::class.java).setAction("split-mode"))
         }
         var page by rememberSaveable { mutableStateOf("连接") }
+        var feedbackDraft by rememberSaveable { mutableStateOf("") }
         var picking by remember { mutableStateOf(false) }
         var addSubscription by remember { mutableStateOf(false) }
         var manageSource by rememberSaveable { mutableStateOf<String?>(null) }
@@ -171,7 +172,7 @@ class MainActivity : ComponentActivity() {
             prefs.edit().putString("node-of/"+row.source.id,row.favorite).apply()
             if(tunnel.active && tunnel.node!=row.favorite) switchConnection(subscriptionRequest(this,row,all,"1.1.1.1",false))
         }
-        val goBack: ()->Unit = { page=when(page) { "设备信息","我的服务器"->"订阅"; "服务器高级"->"我的服务器";"诊断","关于","反馈"->"设置";else->"连接" };manageSource=null;message="" }
+        val goBack: ()->Unit = { page=when(page) { "设备信息","我的服务器"->"订阅"; "服务器高级"->"我的服务器";"诊断","关于","反馈","一键体检"->"设置";else->"连接" };manageSource=null;message="" }
         androidx.activity.compose.BackHandler(page!="连接",onBack=goBack)
         NexusTheme {
             ReleaseStartup()
@@ -206,7 +207,12 @@ class MainActivity : ComponentActivity() {
                     }
                     "领取" -> ReceiveInvite(::acceptV2Link)
                     "关于" -> AboutScreen(onFeedback={page="反馈"})
-                    "反馈" -> FeedbackScreen()
+                    "反馈" -> FeedbackScreen(feedbackDraft) { feedbackDraft="" }
+                    "一键体检" -> {
+                        val checkedRow=if(tunnel.active) tunnel.node?.let { key -> rows.firstOrNull { it.favorite==key } } else selected.takeUnless { selectedV2!=null }
+                        val checkedV2=if(tunnel.active) activeV2 else selectedV2
+                        CheckupScreen(tunnel,checkedRow,rows,checkedV2?.name) { text -> feedbackDraft=text;page="反馈" }
+                    }
                     "诊断" -> NetworkScreen(tunnel,bypass,::changeMode,goBack,selectedV2Key=selectedV2?.key)
                     "连接" -> {
                         if(!loaded && !tunnel.active) HomeSkeleton() else {
@@ -224,7 +230,7 @@ class MainActivity : ComponentActivity() {
                                     else selected?.let { start(subscriptionRequest(this@MainActivity,it,rows,"1.1.1.1",manual==null)) }
                                 },pick={ if(shownV2==null && shownRow!=null) picking=true else { addSubscription=false;page="订阅" } },mode=::changeMode,
                                 addSubscription={addSubscription=true;page="订阅"},addServer={page="我的服务器"},
-                                receive={page="领取"},
+                                receive={page="领取"},checkup={page="一键体检"},
                                 nodeInfo=if(shownV2!=null) shownV2.mode+" · "+shownV2.statusText(tunnel)+" · "+shownV2.expiryText() else shownRow?.let { it.type.uppercase()+" · "+it.source.label }.orEmpty(),
                                 region=if(shownV2!=null) "V2" else shownRow?.region.orEmpty(),
                                 latency=shownRow?.let { catalog?.results?.get(it.favorite) }?.takeIf {it.ok}?.ms,
@@ -242,7 +248,8 @@ class MainActivity : ComponentActivity() {
                         when(displayed) {
                             "设置" -> {
                                 Column {
-                                    ListRow("反馈问题","遇到问题或有建议，直接告诉我们",GroupPlace.Single) { page="反馈" }
+                                    ListRow("一键体检","连不上的时候点这里，看看卡在哪一步",GroupPlace.First) { page="一键体检" }
+                                    ListRow("反馈问题","遇到问题或有建议，直接告诉我们",GroupPlace.Last) { page="反馈" }
                                     SectionLabel("连接")
                                     val alwaysOn=remember(tunnel.connectedAt) { prefs.getBoolean("always-on",false) }
                                     RecoverySettings(alwaysOn,more=Build.VERSION.SDK_INT >= 33) {

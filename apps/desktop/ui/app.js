@@ -73,6 +73,8 @@ const messages = {
   probe_unsupported: "这个版本还不支持测速。",
   probe_busy: "正在测速，稍等。",
   probe_failed: "测速没完成，再试一次。",
+  checkup_busy: "正在体检，稍等。",
+  checkup_failed: "体检没做完，再试一次。",
   generic: "出了点问题，再试一次。",
   invalid_endpoint: "IP 格式不对。端口不是 22 的话，写成 IP:端口。",
   host_key_changed: "这台服务器的身份和之前不一样，为了安全已经停下。如果你刚重装过系统，先找服务商确认一下。",
@@ -163,6 +165,7 @@ function render() {
     lastLink = link;
   }
   hero.dataset.link = link;
+  $("feedback-check").hidden = link !== "failed";
   setText($("toggle-label"), active ? "断开" : "连接");
   setText($("lane"), ready ? ({h3:"主线路", h2:"备用线路"}[state] || "") : "");
   if (ready && !since) since = Date.now();
@@ -966,6 +969,118 @@ softwareUpdate(true);
 manage("subscriptions").then(checkImport);
 if (location.hash === "#servers") openServers(); else loadServers();
 refresh();
+
+// One-click checkup: walks the path a connection takes and says, in plain words, where it stops.
+let checking = false;
+let checkupText = "";
+function checkupTarget() {
+  if (source === "subscription") {
+    const sub = catalog.find(row => row.id === chosenSub);
+    const node = sub?.nodes.find(item => item[0] === chosenNode);
+    if (node) return {request:{subscriptionId:sub.id, nodeId:node[0]}, name:node[1], sub};
+  } else if (identity) return {request:{v2:true}, name:"私人节点"};
+  return {request:{}, name:""};
+}
+const span = seconds => seconds < 120 ? seconds + " 秒" : Math.round(seconds / 60) + " 分钟";
+function checkupRows(target, r, connectedNow) {
+  const rows = [];
+  rows.push(r.network ? ["ok", "本机网络", "能正常上网"]
+    : ["fail", "本机网络", "这台电脑上不了网。检查网线或 Wi-Fi，连上后再试。"]);
+  if (r.skew !== undefined) {
+    const off = Math.abs(r.skew), way = r.skew > 0 ? "快了 " : "慢了 ";
+    rows.push(off < 30 ? ["ok", "系统时间", "时间准确"]
+      : [off < 90 ? "warn" : "fail", "系统时间", "电脑时间" + way + span(off) + "，很多节点会因此连不上。打开 Windows 设置 → 时间和语言，点「立即同步」。"]);
+  }
+  if (!connectedNow) {
+    rows.push(r.deadProxy ? ["fail", "系统代理", "系统代理还指向 127.0.0.1:" + r.deadProxy + "，但那个程序已经关了，所以网页打不开。", "fix"]
+      : ["ok", "系统代理", "没有残留的代理设置"]);
+  }
+  if (target.sub) {
+    const left = target.sub.expire > 0 ? target.sub.expire * 1000 - Date.now() : null;
+    rows.push(left !== null && left <= 0 ? ["fail", "订阅", "订阅已经到期。续费后，在节点页点刷新按钮更新订阅。"]
+      : target.sub.remaining === 0 ? ["fail", "订阅", "流量用完了。续费或等流量重置后，在节点页刷新订阅。"]
+      : ["ok", "订阅", allowance(target.sub).parts.join(" · ") || "正常"]);
+  }
+  if (target.name) {
+    const title = "节点 · " + target.name;
+    if (r.dns === false) rows.push(["fail", title, "节点的域名解析不了。先刷新订阅；还不行就换个网络（比如手机热点）试试。"]);
+    else if (r.reach === false) rows.push(["fail", title, "连不上节点的服务器。这个节点可能挂了或 IP 被封了，换一个节点试试。"]);
+    else if (r.handshake === false) rows.push(["fail", title,
+      target.request.v2 ? "私人节点没有回应。服务器可能关机了，或者 IP 被封了。"
+      : r.udpBlocked ? "现在的网络封了 UDP，Hysteria2 这类节点用不了。换一个 VLESS、Trojan 之类的节点就行。"
+      : r.quic ? "节点没有回应。可能节点挂了，或者这个网络限制了 UDP。换一个节点试试。"
+      : "能连上服务器，但握手没通过。先刷新订阅；还不行多半是这条线路被干扰了，换一个节点。"]);
+    else if (r.handshake) rows.push([r.latency > 2000 ? "warn" : "ok", title, "握手成功 · " + r.latency + " ms" + (r.latency > 2000 ? "，有点慢" : "")]);
+  } else {
+    rows.push(["warn", "节点", "还没选节点。先添加订阅，或粘贴朋友的邀请。"]);
+  }
+  if (r.through !== undefined) {
+    rows.push(r.through ? ["ok", "通过 Nexus 打开网页", "能正常打开"]
+      : ["fail", "通过 Nexus 打开网页", "节点能连上，但网页打不开。断开后重连一次，还不行就换个节点。"]);
+  }
+  return rows;
+}
+function showChecks(rows) {
+  const list = $("checkup-list"), template = $("check-template").content.firstElementChild;
+  list.replaceChildren(...rows.map(([state, title, detail, action], index) => {
+    const row = template.cloneNode(true);
+    row.classList.add(state);
+    row.style.setProperty("--i", index);
+    row.querySelector("b").textContent = title;
+    row.querySelector("small").textContent = detail;
+    if (action === "fix") {
+      const fix = document.createElement("button");
+      fix.type = "button";
+      fix.className = "btn small";
+      fix.textContent = "关掉它";
+      fix.addEventListener("click", async () => {
+        fix.disabled = true;
+        try { await invoke("fix_dead_proxy"); }
+        catch (error) { row.querySelector("small").textContent = messages[error] || messages.generic; return; }
+        runCheckup();
+      });
+      row.append(fix);
+    }
+    return row;
+  }));
+}
+async function runCheckup() {
+  if (checking || !invoke) return;
+  checking = true;
+  const target = checkupTarget(), connectedNow = connected(snapshot[0]);
+  const start = $("checkup-start"), summary = $("checkup-summary");
+  start.disabled = true;
+  summary.hidden = true;
+  $("checkup-report").hidden = true;
+  setText($("checkup-target"), target.name ? "检查这台电脑和「" + target.name + "」" : "检查这台电脑的网络");
+  const steps = ["本机网络", "系统时间", ...(connectedNow ? [] : ["系统代理"]), ...(target.name ? ["节点 · " + target.name] : []),
+    ...(connectedNow ? ["通过 Nexus 打开网页"] : [])];
+  showChecks(steps.map(title => ["testing", title, "检查中…"]));
+  let rows;
+  try {
+    rows = checkupRows(target, await invoke("run_checkup", target.request), connectedNow);
+  } catch (error) {
+    rows = [["fail", "体检", messages[error] || messages.checkup_failed]];
+  }
+  showChecks(rows);
+  const problems = rows.filter(row => row[0] !== "ok").length;
+  summary.textContent = problems ? "发现 " + problems + " 个问题，按上面的提示处理。" : "全部正常。如果还有网站打不开，可以把结果发给我们。";
+  summary.hidden = false;
+  checkupText = "【一键体检】\n" + rows.map(([state, title, detail]) => ({ok:"✓", warn:"!", fail:"✗"})[state] + " " + title + "：" + detail).join("\n");
+  $("checkup-report").hidden = false;
+  start.textContent = "再检查一次";
+  start.disabled = false;
+  checking = false;
+}
+$("checkup-start").addEventListener("click", runCheckup);
+// The result goes nowhere until the user reads it on the feedback page and presses 发送.
+$("checkup-report").addEventListener("click", () => {
+  const body = $("feedback-body");
+  body.value = (body.value.trim() ? body.value.trim() + "\n\n" : "") + checkupText;
+  body.value = body.value.slice(0, 2000);
+  location.hash = "report";
+});
+window.addEventListener("hashchange", () => { if (location.hash === "#checkup") runCheckup(); });
 
 // Feedback is sent only when the user presses 发送.
 $("feedback-form").addEventListener("submit", async event => {

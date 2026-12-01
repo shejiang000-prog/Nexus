@@ -373,6 +373,65 @@ pub fn recover() -> Result<()> {
     recover_locked(&WinInet, &dir)
 }
 
+/// Ports of a proxy on this computer that Windows is set to use. A proxy app
+/// that quit without undoing this leaves every browser request failing.
+fn loopback_ports(settings: &Settings) -> Option<Vec<u16>> {
+    if settings.flags & 2 == 0 {
+        return None;
+    }
+    let server = String::from_utf16(settings.server.as_deref()?).ok()?;
+    let mut ports = Vec::new();
+    // "host:port", or per scheme: "http=host:port;https=host:port".
+    for part in server.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        let address = part.rsplit_once('=').map_or(part, |(_, a)| a);
+        let address = address.strip_prefix("http://").unwrap_or(address);
+        let (host, port) = address.rsplit_once(':')?;
+        if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+            return None;
+        }
+        ports.push(port.parse().ok().filter(|p| *p != 0)?);
+    }
+    (!ports.is_empty()).then_some(ports)
+}
+
+fn dead_ports(settings: &Settings) -> Option<u16> {
+    let ports = loopback_ports(settings)?;
+    let timeout = std::time::Duration::from_millis(500);
+    ports
+        .iter()
+        .all(|port| {
+            std::net::TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, *port).into(), timeout)
+                .is_err()
+        })
+        .then_some(ports[0])
+}
+
+/// The port of a leftover system proxy nothing listens on, while Nexus has not set one.
+pub fn dead_local_proxy() -> Option<u16> {
+    if OWNER.lock().ok()?.is_some() {
+        return None;
+    }
+    let connection = WinInet.connection().ok()?;
+    dead_ports(&WinInet.read(&connection).ok()?)
+}
+
+/// Turns off only a leftover system proxy that still answers nothing.
+pub fn clear_dead_local_proxy() -> Result<()> {
+    let owner = OWNER.lock().map_err(|_| ERROR)?;
+    if owner.is_some() {
+        return Err(BUSY);
+    }
+    let _lock = lock(&directory()?)?;
+    let connection = WinInet.connection()?;
+    let mut settings = WinInet.read(&connection)?;
+    if dead_ports(&settings).is_none() {
+        return Ok(());
+    }
+    settings.flags = settings.flags & !2 | 1;
+    WinInet.write_field(&connection, 3, &settings)?;
+    WinInet.notify()
+}
+
 #[repr(C)]
 struct OptionValue {
     id: u32,
@@ -563,6 +622,30 @@ mod tests {
                 Ok(())
             }
         }
+    }
+
+    #[test]
+    fn leftover_loopback_proxy() {
+        let with = |flags: u32, server: &str| Settings {
+            flags,
+            discovery: 0,
+            server: Some(server.encode_utf16().collect()),
+            bypass: None,
+            pac: None,
+        };
+        assert_eq!(loopback_ports(&with(3, "127.0.0.1:7890")), Some(vec![7890]));
+        assert_eq!(
+            loopback_ports(&with(3, "http=127.0.0.1:10809;https=localhost:10809")),
+            Some(vec![10809, 10809])
+        );
+        assert_eq!(loopback_ports(&with(1, "127.0.0.1:7890")), None);
+        assert_eq!(loopback_ports(&with(3, "proxy.corp.invalid:8080")), None);
+        assert_eq!(loopback_ports(&with(3, "http=127.0.0.1:1;https=10.0.0.1:1")), None);
+        let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = open.local_addr().unwrap().port();
+        assert_eq!(dead_ports(&with(3, &format!("127.0.0.1:{port}"))), None);
+        drop(open);
+        assert_eq!(dead_ports(&with(3, &format!("127.0.0.1:{port}"))), Some(port));
     }
 
     #[test]

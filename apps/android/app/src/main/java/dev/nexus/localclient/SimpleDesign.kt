@@ -36,7 +36,7 @@ internal fun pageDepth(page:String)=when(page) {
 }
 
 /** Sub-pages whose name sits in the top bar instead of a heading in the page body. */
-internal fun pageTitle(page:String)=if(page=="诊断") "网络检测" else page.takeIf { it=="我的服务器" || it=="反馈" }
+internal fun pageTitle(page:String)=if(page=="诊断") "网络检测" else page.takeIf { it=="我的服务器" || it=="反馈" || it=="一键体检" }
 
 @Composable
 internal fun SimpleShell(page:String,navigate:(String)->Unit,back:()->Unit,content:@Composable (String)->Unit) {
@@ -165,7 +165,8 @@ internal fun HomeSkeleton() {
 @Composable
 internal fun ConnectionHome(state:TunnelState,first:Boolean,enabled:Boolean,node:String,bypass:Boolean,notice:String,
     toggle:()->Unit,pick:()->Unit,mode:(Boolean)->Unit,addSubscription:()->Unit,addServer:()->Unit,
-    receive:(()->Unit)?=null,nodeInfo:String="",region:String="",latency:Long?=null,failed:Boolean=false,overview:(@Composable ()->Unit)?=null) {
+    receive:(()->Unit)?=null,nodeInfo:String="",region:String="",latency:Long?=null,failed:Boolean=false,overview:(@Composable ()->Unit)?=null,
+    checkup:(()->Unit)?=null) {
     val c=MaterialTheme.colorScheme
     val p=palette
     if(first){
@@ -238,7 +239,10 @@ internal fun ConnectionHome(state:TunnelState,first:Boolean,enabled:Boolean,node
         AnimatedVisibility(notice.isNotBlank(),enter=fadeIn(motionTween(Motion.standard))+expandVertically(motionTween(Motion.standard)),
             exit=fadeOut(motionTween(Motion.quick,Motion.leave))+shrinkVertically(motionTween(Motion.standard,Motion.slide))) {
             val (text,error)=if(notice.isNotBlank()) notice to failed else lastNotice
-            Notice(text,error)
+            Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                Notice(text,error)
+                if(error && checkup!=null) TextButton(checkup) { Text("一键体检，看看卡在哪") }
+            }
         }
     }
     // A faint wash of the state colour behind the dial; it fades between states with the dial.

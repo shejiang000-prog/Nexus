@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod checkup;
 mod feedback;
 mod import_link;
 mod owner;
@@ -620,6 +621,8 @@ fn main() {
             device_identity,
             subscriptions::subscriptions,
             feedback::send_feedback,
+            checkup::run_checkup,
+            checkup::fix_dead_proxy,
             import_link::pending_import,
             updates::check_update,
             open_repository,
