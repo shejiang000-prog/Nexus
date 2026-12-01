@@ -60,7 +60,9 @@ internal object SubscriptionRefresh {
         val id = source.id
         val prefs = store.appearance
         synchronized(this) {
-            if (id in running || id in protectedSources || source.url.isEmpty()) return false
+            // Automatic updates leave the connected subscription alone. A manual one may replace it:
+            // the running connection keeps its node, and failover skips nodes from the old version.
+            if (id in running || (!force && id in protectedSources) || source.url.isEmpty()) return false
             if (!force) {
                 val interval = store.interval(source)
                 val failures = prefs.getInt("failures/"+id, 0)
@@ -73,7 +75,7 @@ internal object SubscriptionRefresh {
             running.add(id)
         }
         try {
-            store.import(source.label, source.url, source)
+            store.import(source.label, source.url, source, inUse = force)
             synchronized(this) {
                 if (runCatching { store.get(id) }.isSuccess)
                     prefs.edit().remove("failures/"+id).remove("error/"+id).remove("attempt/"+id).apply()
@@ -82,7 +84,7 @@ internal object SubscriptionRefresh {
             return true
         } catch (e: Exception) {
             synchronized(this) {
-                if (id in protectedSources || runCatching { store.get(id).updated }.getOrNull() != source.updated) return false
+                if ((!force && id in protectedSources) || runCatching { store.get(id).updated }.getOrNull() != source.updated) return false
                 val reason = when (e) {
                     is java.net.SocketTimeoutException -> "连接超时"
                     is javax.net.ssl.SSLException -> "安全连接失败"

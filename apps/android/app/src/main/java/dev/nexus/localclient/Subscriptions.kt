@@ -166,7 +166,7 @@ class Subscriptions(context: Context, private val download: ((String) -> Pair<St
         } finally { bitmap.recycle() }
     }
 
-    fun import(label: String, input: String, previous: Subscription? = null): Subscription {
+    fun import(label: String, input: String, previous: Subscription? = null, inUse: Boolean = false): Subscription {
         require(label.isNotBlank() && label.length <= 64 && input.toByteArray().size <= MAX_BYTES)
         require(previous != null || prefs.all.size < 32)
         val source = input.trim()
@@ -176,7 +176,7 @@ class Subscriptions(context: Context, private val download: ((String) -> Pair<St
         val nodes = parse(content)
         synchronized(SubscriptionRefresh) {
             if (previous != null) {
-                check(previous.id !in SubscriptionRefresh.protectedSources)
+                check(inUse || previous.id !in SubscriptionRefresh.protectedSources)
                 check(get(previous.id).updated == previous.updated)
             }
             return Subscription(previous?.id ?: UUID.randomUUID().toString(), label.trim(), url, nodes, usage,

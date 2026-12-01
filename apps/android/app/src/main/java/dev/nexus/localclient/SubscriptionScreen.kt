@@ -424,8 +424,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
                 fadeOutSpec=motionTween(Motion.quick))) {
                 SubscriptionCard(source, store, now, { pickSource(source) }, selected = source.id == activeSource, menu = {
                     SourceMenu(source.label, busy, updating == source.id,
-                        refresh = if (source.url.isNotEmpty() && synchronized(SubscriptionRefresh) { source.id !in SubscriptionRefresh.protectedSources })
-                            ({ refreshSource(source.id) }) else null,
+                        refresh = if (source.url.isNotEmpty()) ({ refreshSource(source.id) }) else null,
                         export = { exporting = source; exportConsent = true }, remove = { deleting = source })
                 })
             }
