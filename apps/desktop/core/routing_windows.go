@@ -101,11 +101,6 @@ func proxyConfig(socksPort, httpPort int, mode string) (*core.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	loopback := xnet.NewIPOrDomain(xnet.LocalHostIP)
-	listen := func(port int) *serial.TypedMessage {
-		return serial.ToTypedMessage(&proxyman.ReceiverConfig{Listen: loopback,
-			PortList: &xnet.PortList{Range: []*xnet.PortRange{xnet.SinglePortRange(xnet.Port(port))}}})
-	}
 	cfg := &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&xlog.Config{}),
@@ -114,8 +109,8 @@ func proxyConfig(socksPort, httpPort int, mode string) (*core.Config, error) {
 			serial.ToTypedMessage(r),
 		},
 		Inbound: []*core.InboundHandlerConfig{
-			{Tag: "socks", ReceiverSettings: listen(socksPort), ProxySettings: serial.ToTypedMessage(&socks.ServerConfig{Address: loopback, UdpEnabled: true})},
-			{Tag: "http", ReceiverSettings: listen(httpPort), ProxySettings: serial.ToTypedMessage(&http.ServerConfig{})},
+			socksInbound("socks", socksPort),
+			{Tag: "http", ReceiverSettings: loopbackListen(httpPort), ProxySettings: serial.ToTypedMessage(&http.ServerConfig{})},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
 			{Tag: "selected", ProxySettings: serial.ToTypedMessage(&blackhole.Config{})},
@@ -123,6 +118,17 @@ func proxyConfig(socksPort, httpPort int, mode string) (*core.Config, error) {
 		},
 	}
 	return cfg, nil
+}
+
+func loopbackListen(port int) *serial.TypedMessage {
+	return serial.ToTypedMessage(&proxyman.ReceiverConfig{Listen: xnet.NewIPOrDomain(xnet.LocalHostIP),
+		PortList: &xnet.PortList{Range: []*xnet.PortRange{xnet.SinglePortRange(xnet.Port(port))}}})
+}
+
+// Xray's SOCKS inbound also answers HTTP proxy requests on the same port.
+func socksInbound(tag string, port int) *core.InboundHandlerConfig {
+	return &core.InboundHandlerConfig{Tag: tag, ReceiverSettings: loopbackListen(port),
+		ProxySettings: serial.ToTypedMessage(&socks.ServerConfig{Address: xnet.NewIPOrDomain(xnet.LocalHostIP), UdpEnabled: true})}
 }
 
 func startProxy(cfg *core.Config, client *mobile.Client, mode string, packets *packetSession) (*v2vpn.Session, error) {

@@ -75,6 +75,25 @@ func reservePort(preferred int) (*net.TCPListener, error) {
 	return ln, err
 }
 
+// v2rayN's local port. Apps started while v2rayN ran (Claude, Codex) keep using it after the
+// switch, so Nexus serves it too, SOCKS and HTTP on one port like v2rayN, while nothing else does.
+const legacyPort = 10808
+
+func legacyPortFree() bool {
+	addr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: legacyPort}
+	// A wildcard listener elsewhere would not stop a loopback bind, so ask first.
+	if c, err := net.DialTimeout("tcp4", addr.String(), 300*time.Millisecond); err == nil {
+		c.Close()
+		return false
+	}
+	ln, err := net.ListenTCP("tcp4", addr)
+	if err != nil {
+		return false
+	}
+	ln.Close()
+	return true
+}
+
 func listenProxy(mode string, packets *packetSession, start func(*core.Config) error) (int, int, error) {
 	// Hold both reservations until the fixed Xray configuration is built. A
 	// competing process can still win the handoff; retry the actual bind.
@@ -94,6 +113,10 @@ func listenProxy(mode string, packets *packetSession, start func(*core.Config) e
 		http.Close()
 		if err != nil {
 			return 0, 0, errConfig
+		}
+		// Only on the first try: a retry after a bind race goes without it.
+		if attempt == 0 && legacyPortFree() {
+			cfg.Inbound = append(cfg.Inbound, socksInbound("legacy", legacyPort))
 		}
 		err = start(cfg)
 		if err == nil {
