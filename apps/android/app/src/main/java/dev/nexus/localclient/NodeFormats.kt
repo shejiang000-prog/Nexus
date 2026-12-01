@@ -94,7 +94,8 @@ internal object NodeFormats {
         val singBox = s.has("server_port") || s.opt("tls") is JSONObject || s.opt("transport") is JSONObject
         val host = s.text("server")?.removeSurrounding("[", "]") ?: unsupported("缺少服务器地址")
         ensure(host.matches(hostPattern)) { "服务器地址格式无效" }
-        ensure(!s.flag("skip-cert-verify")) { "节点要求跳过证书验证，已拒绝" }
+        // A self-signed server pins its certificate; the pin replaces the skipped CA check.
+        ensure(!s.flag("skip-cert-verify") || pin(s.text("fingerprint")) != null) { "节点要求跳过证书验证，已拒绝" }
         ensure(s.text("dialer-proxy", "detour") == null) { "节点依赖其他代理链路，暂不支持" }
         ensure(s.text("plugin") == null) { "Shadowsocks 插件（obfs、v2ray-plugin 等）暂不支持" }
         ensure(listOf("ca", "ca-str", "certificate", "certificate_path").none(s::has)) { "节点使用自定义 CA，暂不支持" }

@@ -49,6 +49,7 @@ pub(super) async fn send_feedback(request: Request<'_>) -> Result<(), &'static s
         "version": env!("CARGO_PKG_VERSION"),
         "contact": contact,
         "body": message,
+        "proxyPort": super::connection_port(),
     })
     .to_string();
     tauri::async_runtime::spawn_blocking(move || send(line))

@@ -61,7 +61,7 @@ object CompatEngine {
             else -> unsupported("节点格式无法识别")
         }
         ensure(link.substringBefore("://") == type && link.length <= 16384) { "节点格式无法识别" }
-        val uri = Uri.parse(link)
+        val uri = pinned(Uri.parse(link))
         ensure(!Uri.decode(link.substringBefore('#')).any(Char::isISOControl)) { "节点参数含控制字符" }
         val allowed = setOf("type","security","sni","alpn","fp","flow","encryption","pbk","sid","spx","pcs","path","host",
             "headerType","serviceName","authority","mode","obfs","obfs-password","hop-interval","allowInsecure","insecure",
@@ -78,7 +78,7 @@ object CompatEngine {
             ensure(list.length()==1) { "节点格式无法识别" }
             return list.getJSONObject(0)
         }
-        val outbound=convertLink(link)
+        val outbound=convertLink(uri.toString())
         // Providers append metadata. Accept unknown fields only if removing them leaves the
         // native converter's entire outbound unchanged, including all TLS settings.
         if(uri.queryParameterNames.any {it !in allowed}){
@@ -105,6 +105,16 @@ object CompatEngine {
         validate(outbound)
         return outbound.put("tag", "selected")
     }
+    /** A self-signed server's link asks to skip the CA check but pins its certificate (pcs or
+     *  pinSHA256). The pin is the stricter check, so the link is used with the pin alone. */
+    private fun pinned(uri: Uri): Uri {
+        fun pin(v: String?) = v?.replace(":", "")?.lowercase()?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+        val value = pin(uri.getQueryParameter("pcs")) ?: pin(uri.getQueryParameter("pinSHA256")) ?: return uri
+        val dropped = setOf("allowinsecure", "insecure", "allow_insecure", "pinsha256", "pcs")
+        val kept = uri.encodedQuery.orEmpty().split('&').filter { it.isNotEmpty() && Uri.decode(it.substringBefore('=')).lowercase() !in dropped }
+        return uri.buildUpon().encodedQuery((kept + "pcs=$value").joinToString("&")).build()
+    }
+
     fun waitForStop(cancel: ParcelFileDescriptor, health: (() -> Boolean)?, running: (() -> Boolean)? = null) {
         val poll = android.system.StructPollfd().apply {
             fd = cancel.fileDescriptor

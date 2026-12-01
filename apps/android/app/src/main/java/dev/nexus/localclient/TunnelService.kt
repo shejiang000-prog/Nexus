@@ -107,7 +107,7 @@ class TunnelService : VpnService() {
                 Plan(JSONObject().put("protocol", "blackhole").put("tag", "selected"), node.authority,
                     intent.getStringExtra("dns") ?: "1.1.1.1", node = key, v2 = node)
             } else {
-                val index = intent!!.getIntExtra("index",-1)
+                var index = intent!!.getIntExtra("index",-1)
                 val refs = intent.getStringExtra("alternates")?.let { org.json.JSONArray(it) }
                 require((refs?.length() ?: 0) <= 7)
                 synchronized(SubscriptionRefresh) {
@@ -117,7 +117,12 @@ class TunnelService : VpnService() {
                     }
                 }
                 val source = Subscriptions(this).get(requireNotNull(intent.getStringExtra("source")))
-                check(source.updated == intent.getLongExtra("updated",-1))
+                if (source.updated != intent.getLongExtra("updated",-1)) {
+                    // Refreshed since this connection was saved (say while the phone was off):
+                    // reconnect to the same node, found again by its content.
+                    val key = requireNotNull(intent.getStringExtra("node-key"))
+                    index = (0 until source.nodes.length()).first { nodeKey(source.id, source.nodes.getJSONObject(it)) == key }
+                }
                 val node = source.nodes.getJSONObject(index)
                 val dns = requireNotNull(intent.getStringExtra("dns"))
                 require(dns.split('.').let { parts -> parts.size == 4 && parts.all { p -> p.toIntOrNull() in 0..255 && p == p.toIntOrNull().toString() } })
@@ -191,7 +196,8 @@ class TunnelService : VpnService() {
         builder.addRoute("0.0.0.0", 0).addAddress("fd42:6e78::2", 128).addRoute("::", 0).addDnsServer(plan.dns)
         plan.v2?.key?.let { key ->
             val apps = getSharedPreferences("local",0).getStringSet("apps/$key",emptySet()).orEmpty()
-            for (name in apps) builder.addAllowedApplication(name)
+            // Apps uninstalled since they were picked are skipped; with none left, every app is covered.
+            for (name in apps) try { builder.addAllowedApplication(name) } catch (_: android.content.pm.PackageManager.NameNotFoundException) {}
         }
         return checkNotNull(builder.establish()).also { fd ->
             interfaceName = runCatching { java.io.File("/proc/self/fdinfo/"+fd.fd).readLines().firstOrNull { it.startsWith("iff:") }?.substringAfter(':')?.trim() }.getOrNull()

@@ -30,6 +30,21 @@ func validSourceURL(u *url.URL) bool {
 	return u.Scheme == "https" || u.Scheme == "http" && err == nil && ip.Unmap().IsLoopback()
 }
 
+// localProxyPort is the HTTP port of this computer's Nexus connection, passed by the shell only
+// while connected. Requests go direct first; if that fails (the site may be blocked here), they
+// are tried once more through the connection.
+var localProxyPort int
+
+// viaConnection is a copy of t that sends through the running Nexus connection, or nil.
+func viaConnection(t *http.Transport) *http.Transport {
+	if localProxyPort <= 0 || localProxyPort > 65535 {
+		return nil
+	}
+	c := t.Clone()
+	c.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(localProxyPort)})
+	return c
+}
+
 func fetchSubscription(u *url.URL) ([]byte, string, error) {
 	if !validSourceURL(u) {
 		return nil, "", errSubFormat
@@ -51,6 +66,11 @@ func fetchSubscription(u *url.URL) ([]byte, string, error) {
 	}
 	req.Header.Set("User-Agent", "Nexus/0.1.0 (compatible; v2rayN)")
 	resp, err := client.Do(req)
+	if via := viaConnection(transport); err != nil && via != nil {
+		defer via.CloseIdleConnections()
+		client.Transport = via
+		resp, err = client.Do(req)
+	}
 	if err != nil {
 		return nil, "", errSubDownload
 	}

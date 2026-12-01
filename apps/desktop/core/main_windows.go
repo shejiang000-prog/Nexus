@@ -290,6 +290,7 @@ func command() (result string) {
 		Tun            bool    `json:"tun"`
 		TrafficStats   bool    `json:"trafficStats"`
 		Lan            bool    `json:"lan"`
+		ProxyPort      int     `json:"proxyPort"`
 		URL            string  `json:"url"`
 		ID             string  `json:"id"`
 		Source         string  `json:"source"`
@@ -300,6 +301,7 @@ func command() (result string) {
 	if err != nil || len(line) > maxCommand || json.Unmarshal(line, &req) != nil {
 		return "invalid_request"
 	}
+	localProxyPort = req.ProxyPort
 	switch req.Action {
 	case "owner":
 		return ownerCommand(line)

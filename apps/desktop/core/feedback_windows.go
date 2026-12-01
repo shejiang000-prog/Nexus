@@ -65,6 +65,11 @@ func feedbackCommand(line []byte) string {
 	client := &http.Client{Transport: transport, Timeout: 15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Post(feedbackURL, "application/json", bytes.NewReader(payload))
+	if via := viaConnection(transport); err != nil && via != nil {
+		defer via.CloseIdleConnections()
+		client.Transport = via
+		resp, err = client.Post(feedbackURL, "application/json", bytes.NewReader(payload))
+	}
 	if err != nil {
 		return "feedback_failed"
 	}

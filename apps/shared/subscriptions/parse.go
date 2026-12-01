@@ -246,6 +246,26 @@ func (o object) list(k string) []string {
 }
 func (o object) flag(k string) bool { return listed(strings.ToLower(o.text(k)), "true 1 yes") }
 
+// pinValue is a certificate pin (hex SHA-256 of the leaf, colons allowed), or "" when s is not one.
+func pinValue(s string) string {
+	p := strings.ToLower(strings.ReplaceAll(s, ":", ""))
+	if certPin.MatchString(p) {
+		return p
+	}
+	return ""
+}
+
+// A self-signed server's node asks to skip the CA check but pins its certificate. The pin is
+// the stricter check, so such a node is accepted and connects with the pin alone.
+func pinnedObject(x object) bool {
+	for _, k := range []string{"fingerprint", "pinSHA256", "pin-sha256", "pcs", "pinnedPeerCertSha256"} {
+		if pinValue(x.text(k)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func checkRestrictions(v any) error {
 	switch x := v.(type) {
 	case object:
@@ -254,7 +274,7 @@ func checkRestrictions(v any) error {
 			if listed(key, "api inbounds outbounds routing rules externalcontroller controller listeners tun dns fakedns sockopt dialerproxy detour certificatefile keyfile certificates certificate certificatepath ca castr downloadsettings proxysettings proxygroups proxyproviders script plugin pluginopts") {
 				return errUnsafe
 			}
-			if listed(key, "allowinsecure insecure skipcertverify") && !listed(strings.ToLower(x.text(k)), "0 false") {
+			if listed(key, "allowinsecure insecure skipcertverify") && !listed(strings.ToLower(x.text(k)), "0 false") && !pinnedObject(x) {
 				return errUnsafe
 			}
 			if e := checkRestrictions(val); e != nil {
@@ -302,6 +322,17 @@ func convert(typ, name, link string) (Node, error) {
 	q, e := url.ParseQuery(rawQuery)
 	if e != nil {
 		return zero, errFormat
+	}
+	if pin := pinValue(q.Get("pcs")); pin != "" || pinValue(q.Get("pinSHA256")) != "" {
+		if pin == "" {
+			pin = pinValue(q.Get("pinSHA256"))
+		}
+		for k := range q {
+			if listed(strings.ToLower(k), "allowinsecure insecure allow_insecure skip-cert-verify pinsha256") {
+				q.Del(k)
+			}
+		}
+		q.Set("pcs", pin)
 	}
 	clean := url.Values{}
 	unknown := false

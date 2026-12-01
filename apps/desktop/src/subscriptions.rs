@@ -116,14 +116,16 @@ pub(super) async fn subscriptions(request: Request<'_>) -> Result<Vec<Subscripti
                     })
                 })
                 .ok_or(INVALID)?;
-            format!(r#"{{"action":"import_subscription","url":{url}}}"#)
+            let port = super::connection_port();
+            format!(r#"{{"action":"import_subscription","url":{url},"proxyPort":{port}}}"#)
         }
         Some(action @ ("update_subscription" | "remove_subscription")) => {
             let id = body["id"]
                 .as_str()
                 .filter(|id| valid_id(id))
                 .ok_or("subscription_changed")?;
-            format!(r#"{{"action":"{action}","id":"{id}"}}"#)
+            let port = super::connection_port();
+            format!(r#"{{"action":"{action}","id":"{id}","proxyPort":{port}}}"#)
         }
         _ => return Err(INVALID),
     };

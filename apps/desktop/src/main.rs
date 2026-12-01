@@ -277,6 +277,16 @@ fn start_core(request: Request<'_>) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The HTTP port of the running connection, or 0. Short commands use it when going direct fails.
+fn connection_port() -> u16 {
+    let core = CORE.lock().unwrap();
+    if matches!(core.status, "h3" | "h2" | "subscription") {
+        core.http
+    } else {
+        0
+    }
+}
+
 #[tauri::command]
 fn stop_core() {
     let mut core = CORE.lock().unwrap();

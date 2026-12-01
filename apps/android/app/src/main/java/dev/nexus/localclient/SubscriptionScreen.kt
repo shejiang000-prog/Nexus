@@ -95,6 +95,7 @@ internal fun subscriptionRequest(context: android.content.Context, row: NodeRow,
                                 dns: String, smart: Boolean): Intent {
     val request = Intent(context,TunnelService::class.java).setAction("subscription")
         .putExtra("source",row.source.id).putExtra("updated",row.source.updated).putExtra("index",row.index).putExtra("dns",dns)
+        .putExtra("node-key",row.favorite)
     if (smart) {
         val candidates = rankedNodes(context,allRows).filter { it.favorite != row.favorite }.take(7)
         val refs = org.json.JSONArray()
