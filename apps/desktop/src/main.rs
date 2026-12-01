@@ -28,6 +28,8 @@ struct Core {
     tun_supported: Option<bool>,
     notice: &'static str,
     traffic: [u64; 2],
+    /// Where other devices reach the shared port: "" when not shared, "unavailable" when the port was taken.
+    lan: String,
 }
 
 static CORE: Mutex<Core> = Mutex::new(Core {
@@ -40,6 +42,7 @@ static CORE: Mutex<Core> = Mutex::new(Core {
     tun_supported: None,
     notice: "",
     traffic: [0, 0],
+    lan: String::new(),
 });
 static STOPPED: Condvar = Condvar::new();
 
@@ -130,6 +133,12 @@ fn monitor(mut child: Child) {
                 continue;
             }
         }
+        if let Some(address) = line.strip_prefix("lan:") {
+            if address.len() <= 21 && address.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b':') {
+                CORE.lock().unwrap().lan = if address.is_empty() { "unavailable".into() } else { address.to_owned() };
+                continue;
+            }
+        }
         if line == "connecting" {
             let mut core = CORE.lock().unwrap();
             if core.input.is_some() && core.status != "stopping" {
@@ -175,6 +184,7 @@ fn monitor(mut child: Child) {
     core.input = None;
     core.http = 0;
     core.socks = 0;
+    core.lan.clear();
     STOPPED.notify_all();
 }
 
@@ -185,6 +195,10 @@ fn start_core(request: Request<'_>) -> Result<(), &'static str> {
         return Err("invite_invalid");
     };
     let tun = match body.get("tun") {
+        Some(value) => value.as_bool().ok_or("generic")?,
+        None => false,
+    };
+    let lan = match body.get("lan") {
         Some(value) => value.as_bool().ok_or("generic")?,
         None => false,
     };
@@ -202,7 +216,7 @@ fn start_core(request: Request<'_>) -> Result<(), &'static str> {
                         .is_some_and(|s| s.len() <= 16384 && !s.contains(['\r', '\n']))
                 })
                 .ok_or("invite_invalid")?;
-            format!(r#"{{"invite":{invite},"mode":"{mode}","tun":{tun},"trafficStats":true}}"#)
+            format!(r#"{{"invite":{invite},"mode":"{mode}","tun":{tun},"lan":{lan},"trafficStats":true}}"#)
         }
         "subscription" => {
             let id = body
@@ -216,7 +230,7 @@ fn start_core(request: Request<'_>) -> Result<(), &'static str> {
                 .filter(|id| subscriptions::valid_id(id))
                 .ok_or("subscription_changed")?;
             format!(
-                r#"{{"action":"start","source":"subscription","subscriptionId":"{id}","nodeId":"{node}","mode":"{mode}","tun":{tun},"trafficStats":true}}"#
+                r#"{{"action":"start","source":"subscription","subscriptionId":"{id}","nodeId":"{node}","mode":"{mode}","tun":{tun},"lan":{lan},"trafficStats":true}}"#
             )
         }
         _ => return Err("subscription_changed"),
@@ -255,6 +269,7 @@ fn start_core(request: Request<'_>) -> Result<(), &'static str> {
     }
     core.status = "connecting";
     core.traffic = [0, 0];
+    core.lan.clear();
     core.proxy = proxy;
     core.tun = tun;
     core.input = Some(input);
@@ -296,7 +311,7 @@ fn traffic_stats() -> Result<[u64; 2], &'static str> {
 }
 
 #[tauri::command]
-fn core_status() -> (&'static str, u16, u16, bool, &'static str, bool) {
+fn core_status() -> (&'static str, u16, u16, bool, &'static str, bool, String) {
     let core = CORE.lock().unwrap();
     (
         core.status,
@@ -305,6 +320,7 @@ fn core_status() -> (&'static str, u16, u16, bool, &'static str, bool) {
         core.proxy,
         core.notice,
         core.tun,
+        core.lan.clone(),
     )
 }
 
@@ -481,6 +497,17 @@ fn fit_window(app: &tauri::App) {
     }
 }
 
+/// Opens the project page in the default browser. The address is fixed here, never taken from the page.
+#[tauri::command]
+fn open_repository() -> Result<(), &'static str> {
+    let windows = std::env::var_os("SystemRoot").ok_or("open_repository")?;
+    std::process::Command::new(std::path::Path::new(&windows).join("explorer.exe"))
+        .arg("https://github.com/shejiang000-prog/Nexus")
+        .spawn()
+        .map(drop)
+        .map_err(|_| "open_repository")
+}
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let cleanup = match args.next() {
@@ -546,6 +573,7 @@ fn main() {
             feedback::send_feedback,
             import_link::pending_import,
             updates::check_update,
+            open_repository,
             updates::install_update
         ])
         .build(tauri::generate_context!())

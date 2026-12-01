@@ -12,6 +12,7 @@
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M10 11v6M14 11v6M6.5 7l.8 11.2A2 2 0 0 0 9.3 20h5.4a2 2 0 0 0 2-1.8L17.5 7M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3.5 5.5 13.5H12l-1 7 7.5-10H12z"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
@@ -244,6 +245,7 @@
   <h1 id="settings-title" class="sr-only" tabindex="-1">设置</h1>
   <div class="list">
     <div class="row"><label for="proxy" class="row-text"><b>系统代理</b><small>浏览器等软件自动走 Nexus</small></label><input type="checkbox" role="switch" id="proxy" checked disabled></div>
+    <div class="row"><label for="lan" class="row-text"><b>局域网共享</b><small id="lan-hint"></small></label><input type="checkbox" role="switch" id="lan"></div>
   </div>
   <div class="list">
     <div class="row"><span class="row-text"><b>本机端口</b><small id="ports">连接后显示</small></span></div>
@@ -253,6 +255,11 @@
   <a class="row link entry" href="#report">
     <span class="entry-icon" aria-hidden="true"><svg class="icon"><use href="#i-chat"/></svg></span>
     <span class="row-text"><b>反馈问题</b><small>遇到问题或有建议，直接告诉我们</small></span>
+    <svg class="icon chevron"><use href="#i-arrow"/></svg>
+  </a>
+  <a id="support" class="row link entry" href="#settings">
+    <span class="entry-icon" aria-hidden="true"><svg class="icon"><use href="#i-star"/></svg></span>
+    <span class="row-text"><b>来 GitHub 支持我们</b><small>点个 Star，让更多人用上 Nexus</small></span>
     <svg class="icon chevron"><use href="#i-arrow"/></svg>
   </a>
   <div class="about">

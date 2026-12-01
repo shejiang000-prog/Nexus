@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unsafe"
 
 	mobile "github.com/xtls/libxray/nexusmobile"
 	"github.com/xtls/libxray/tuntrust"
@@ -79,12 +80,21 @@ func reservePort(preferred int) (*net.TCPListener, error) {
 // switch, so Nexus serves it too, SOCKS and HTTP on one port like v2rayN, while nothing else does.
 const legacyPort = 10808
 
-func legacyPortFree() bool {
-	addr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: legacyPort}
+// LAN sharing serves the same port on every interface, so devices set up for v2rayN keep
+// working; while another program holds it, sharing moves to lanFallbackPort.
+var lanShare bool
+
+const lanFallbackPort = 21810
+
+func portFree(port int, shared bool) bool {
+	addr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}
 	// A wildcard listener elsewhere would not stop a loopback bind, so ask first.
 	if c, err := net.DialTimeout("tcp4", addr.String(), 300*time.Millisecond); err == nil {
 		c.Close()
 		return false
+	}
+	if shared {
+		addr.IP = net.IPv4zero
 	}
 	ln, err := net.ListenTCP("tcp4", addr)
 	if err != nil {
@@ -92,6 +102,39 @@ func legacyPortFree() bool {
 	}
 	ln.Close()
 	return true
+}
+
+// lanAddress is where other devices reach the shared port: this computer's private IPv4 address
+// on a physical adapter with a gateway (not the Nexus, Hyper-V or VirtualBox adapters), or just
+// ":port" when none is found.
+func lanAddress(port int) string {
+	size := uint32(15 * 1024)
+	var first *windows.IpAdapterAddresses
+	for {
+		data := make([]byte, size)
+		first = (*windows.IpAdapterAddresses)(unsafe.Pointer(&data[0]))
+		err := windows.GetAdaptersAddresses(windows.AF_INET, windows.GAA_FLAG_INCLUDE_GATEWAYS, 0, first, &size)
+		if err == windows.ERROR_BUFFER_OVERFLOW {
+			continue
+		}
+		if err != nil {
+			return fmt.Sprintf(":%d", port)
+		}
+		break
+	}
+	for a := first; a != nil; a = a.Next {
+		row := windows.MibIfRow2{InterfaceLuid: a.Luid}
+		if a.OperStatus != windows.IfOperStatusUp || a.FirstGatewayAddress == nil ||
+			windows.GetIfEntry2Ex(windows.MibIfEntryNormalWithoutStatistics, &row) != nil || row.InterfaceAndOperStatusFlags&1 == 0 {
+			continue
+		}
+		for u := a.FirstUnicastAddress; u != nil; u = u.Next {
+			if ip := u.Address.IP().To4(); ip != nil && ip.IsPrivate() {
+				return fmt.Sprintf("%s:%d", ip, port)
+			}
+		}
+	}
+	return fmt.Sprintf(":%d", port)
 }
 
 func listenProxy(mode string, packets *packetSession, start func(*core.Config) error) (int, int, error) {
@@ -115,8 +158,28 @@ func listenProxy(mode string, packets *packetSession, start func(*core.Config) e
 			return 0, 0, errConfig
 		}
 		// Only on the first try: a retry after a bind race goes without it.
-		if attempt == 0 && legacyPortFree() {
-			cfg.Inbound = append(cfg.Inbound, socksInbound("legacy", legacyPort))
+		lanPort := 0
+		if attempt == 0 {
+			if lanShare && portFree(legacyPort, true) {
+				lanPort = legacyPort
+				cfg.Inbound = append(cfg.Inbound, socksInbound("legacy", legacyPort, true))
+			} else {
+				if portFree(legacyPort, false) {
+					cfg.Inbound = append(cfg.Inbound, socksInbound("legacy", legacyPort, false))
+				}
+				if lanShare && portFree(lanFallbackPort, true) {
+					lanPort = lanFallbackPort
+					cfg.Inbound = append(cfg.Inbound, socksInbound("lan", lanFallbackPort, true))
+				}
+			}
+		}
+		if lanShare {
+			// Reported before ready; an empty address means sharing could not start.
+			address := ""
+			if lanPort != 0 {
+				address = lanAddress(lanPort)
+			}
+			fmt.Println("lan:" + address)
 		}
 		err = start(cfg)
 		if err == nil {
@@ -226,6 +289,7 @@ func command() (result string) {
 		Mode           string  `json:"mode"`
 		Tun            bool    `json:"tun"`
 		TrafficStats   bool    `json:"trafficStats"`
+		Lan            bool    `json:"lan"`
 		URL            string  `json:"url"`
 		ID             string  `json:"id"`
 		Source         string  `json:"source"`
@@ -281,6 +345,7 @@ func command() (result string) {
 		return "invalid_request"
 	}
 	dispatcher.DesktopTraffic.Enabled = req.TrafficStats
+	lanShare = req.Lan
 	// Only the command is size-limited. A full command cannot synthesize a stop.
 	stopping := make(chan struct{})
 	go func() {

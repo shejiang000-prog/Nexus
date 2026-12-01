@@ -109,7 +109,7 @@ func proxyConfig(socksPort, httpPort int, mode string) (*core.Config, error) {
 			serial.ToTypedMessage(r),
 		},
 		Inbound: []*core.InboundHandlerConfig{
-			socksInbound("socks", socksPort),
+			socksInbound("socks", socksPort, false),
 			{Tag: "http", ReceiverSettings: loopbackListen(httpPort), ProxySettings: serial.ToTypedMessage(&http.ServerConfig{})},
 		},
 		Outbound: []*core.OutboundHandlerConfig{
@@ -121,12 +121,21 @@ func proxyConfig(socksPort, httpPort int, mode string) (*core.Config, error) {
 }
 
 func loopbackListen(port int) *serial.TypedMessage {
-	return serial.ToTypedMessage(&proxyman.ReceiverConfig{Listen: xnet.NewIPOrDomain(xnet.LocalHostIP),
+	return listenOn(xnet.LocalHostIP, port)
+}
+
+func listenOn(ip xnet.Address, port int) *serial.TypedMessage {
+	return serial.ToTypedMessage(&proxyman.ReceiverConfig{Listen: xnet.NewIPOrDomain(ip),
 		PortList: &xnet.PortList{Range: []*xnet.PortRange{xnet.SinglePortRange(xnet.Port(port))}}})
 }
 
-// Xray's SOCKS inbound also answers HTTP proxy requests on the same port.
-func socksInbound(tag string, port int) *core.InboundHandlerConfig {
+// Xray's SOCKS inbound also answers HTTP proxy requests on the same port. A shared one
+// listens on every interface and answers UDP on the address the client reached.
+func socksInbound(tag string, port int, shared bool) *core.InboundHandlerConfig {
+	if shared {
+		return &core.InboundHandlerConfig{Tag: tag, ReceiverSettings: listenOn(xnet.AnyIP, port),
+			ProxySettings: serial.ToTypedMessage(&socks.ServerConfig{UdpEnabled: true})}
+	}
 	return &core.InboundHandlerConfig{Tag: tag, ReceiverSettings: loopbackListen(port),
 		ProxySettings: serial.ToTypedMessage(&socks.ServerConfig{Address: xnet.NewIPOrDomain(xnet.LocalHostIP), UdpEnabled: true})}
 }

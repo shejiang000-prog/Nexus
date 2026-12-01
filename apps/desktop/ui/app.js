@@ -103,6 +103,8 @@ const mode = {
 };
 const placeModePill = () => placePill(document.querySelector(".seg-pill"), modeInputs.find(input => input.checked)?.parentElement);
 const proxy = $("proxy");
+const lan = $("lan");
+lan.checked = localStorage.getItem("lanShare") === "on";
 const tun = $("tun");
 const toggle = $("toggle");
 const invite = $("invite");
@@ -110,7 +112,7 @@ const hero = $("hero");
 proxy.checked = localStorage.getItem("systemProxy") !== "off";
 mode.value = localStorage.getItem("routingMode") === "global" ? "global" : "split";
 let source = localStorage.getItem("connectionSource") === "subscription" ? "subscription" : "v2";
-let snapshot = ["stopped", 0, 0, false, ""];
+let snapshot = ["stopped", 0, 0, false, "", false, ""];
 let busy = false;
 let revision = 0;
 let identity = "";
@@ -189,6 +191,12 @@ function render() {
     tun.checked = sessionTun;
   }
   setText($("ports"), ready ? "SOCKS5 127.0.0.1:" + socks + "　HTTP 127.0.0.1:" + http : "连接后显示");
+  const shared = snapshot[6] || "";
+  setText($("lan-hint"), !ready ? (lan.checked ? "连接后显示其他设备要填的地址" : "让同一 Wi-Fi 的手机、电脑也用这台电脑的网络")
+    : lan.checked !== (shared !== "") ? "重新连接后生效"
+    : !lan.checked ? "让同一 Wi-Fi 的手机、电脑也用这台电脑的网络"
+    : shared === "unavailable" ? "端口被其他软件占用，没能共享"
+    : "其他设备的代理填 " + (shared.startsWith(":") ? "本机 IP" + shared : shared));
   tun.disabled = active || busy || !invoke;
   toggle.disabled = busy || state === "stopping" || !invoke || (!active && fromSubscription && (!node || subBusy));
   proxy.disabled = busy || state === "stopping" || !invoke;
@@ -342,11 +350,12 @@ $("connection-form").addEventListener("submit", event => {
       const selection = source === "subscription"
         ? {source:"subscription", subscriptionId:chosenSub, nodeId:chosenNode}
         : {source:"v2", invite:invite.value.trim()};
-      await invoke("start_core", {...selection, mode:mode.value, proxy:proxy.checked, tun:tun.checked});
+      await invoke("start_core", {...selection, mode:mode.value, proxy:proxy.checked, tun:tun.checked, lan:lan.checked});
       if (selection.source === "v2") invite.value = "";
     }
   });
 });
+lan.addEventListener("change", () => { localStorage.setItem("lanShare", lan.checked ? "on" : "off"); render(); });
 proxy.addEventListener("change", () => {
   const enabled = proxy.checked;
   act(async () => {
@@ -613,6 +622,7 @@ async function softwareUpdate(automatic) {
   }
 }
 updateAction.addEventListener("click", () => softwareUpdate(false));
+$("support").addEventListener("click", event => { event.preventDefault(); invoke?.("open_repository").catch(() => {}); });
 
 // My servers: deploy a node with a root password, then manage who may use it.
 let servers = [];
