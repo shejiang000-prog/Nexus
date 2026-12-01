@@ -67,6 +67,8 @@ internal fun ReleaseStartup(){
     var dismissed by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf("")}
     val latest by ReleaseUpdates.available.collectAsState()
     LaunchedEffect(Unit){ReleaseUpdates.check(ctx)}
+    val tunnel by TunnelService.state.collectAsState()
+    LaunchedEffect(tunnel.connectedAt){ if(ReleaseUpdates.connected()) ReleaseUpdates.check(ctx,afterConnect=true) }
     if(consent){
         val close={consent=false;prefs.edit().remove("boot-needs-consent").apply();Unit}
         AlertDialog(onDismissRequest=close,title={Text("开机连接需要授权")},text={Text("请在连接页点按圆环，重新允许 Nexus 使用 VPN。")},
@@ -89,6 +91,7 @@ internal fun UpdateSettings(){
     val prefs=remember {ctx.getSharedPreferences("release-check",0)}
     var auto by remember {mutableStateOf(prefs.getBoolean("automatic",true))}
     var checked by remember {mutableStateOf(false)}
+    var failed by remember {mutableStateOf(false)}
     var busy by remember {mutableStateOf(false)}
     val scope=rememberCoroutineScope()
     val latest by ReleaseUpdates.available.collectAsState()
@@ -98,8 +101,9 @@ internal fun UpdateSettings(){
         val release=latest
         if(release!=null) ListRow("有新版本 "+release.version,release.summary.lines().firstOrNull { it.isNotBlank() }.orEmpty().take(80),GroupPlace.Last,
             trailing={ LinkLabel("去下载") }) { browse(ctx,release.page) }
-        else ListRow("检查更新",when { busy->"正在检查…"; checked->"当前 "+BuildConfig.VERSION_NAME+" 已是最新"; else->"当前版本 "+BuildConfig.VERSION_NAME },
-            GroupPlace.Last,enabled=!busy) { busy=true;scope.launch {try{checked=ReleaseUpdates.check(ctx,true)}finally{busy=false}} }
+        else ListRow("检查更新",when { busy->"正在检查…"; checked->"当前 "+BuildConfig.VERSION_NAME+" 已是最新"
+            failed->if(ReleaseUpdates.connected()) "暂时检查不了更新" else "连接后再检查更新"; else->"当前版本 "+BuildConfig.VERSION_NAME },
+            GroupPlace.Last,enabled=!busy) { busy=true;scope.launch {try{checked=ReleaseUpdates.check(ctx,true);failed=!checked}finally{busy=false}} }
     }
 }
 

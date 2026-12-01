@@ -49,7 +49,9 @@ internal object ReleaseUpdates {
             c.inputStream.use {it.bounded(256*1024).toString(Charsets.UTF_8)}
         } finally { c.disconnect() }
     }
-    suspend fun check(ctx:Context,manual:Boolean=false,request:(Context)->String=::fetch):Boolean=withContext(Dispatchers.IO){
+    /** True once a VPN connection is up: GitHub is often unreachable without one. */
+    fun connected()=TunnelService.state.value.let { it.vpn && it.connectedAt>0 }
+    suspend fun check(ctx:Context,manual:Boolean=false,afterConnect:Boolean=false,request:(Context)->String=::fetch):Boolean=withContext(Dispatchers.IO){
         lock.withLock {
             val p=ctx.getSharedPreferences("release-check",0)
             fun cached()=p.getString("response",null)?.let {runCatching {parse(it)}.getOrNull()}
@@ -57,7 +59,8 @@ internal object ReleaseUpdates {
             if(!manual && !p.getBoolean("automatic",true))return@withLock false
             val now=System.currentTimeMillis()
             // Automatic checks run at most daily; a tap on 「检查更新」 only waits out a minute.
-            val wait=if(manual) 60_000L else 86_400_000L
+            // A check that failed before the VPN was up is retried as soon as it connects.
+            val wait=when { afterConnect && !p.getBoolean("ok",false)->0L; manual->60_000L; else->86_400_000L }
             if(now-p.getLong("attempt",0) in 0 until wait)return@withLock p.getBoolean("ok",false)
             if(!p.edit().putLong("attempt",now).putBoolean("ok",false).commit())return@withLock false
             val info=try {parse(request(ctx))}catch(_:Exception){return@withLock false}

@@ -312,6 +312,8 @@ async function update() {
   snapshot = next;
   if (previous !== next[0]) {
     previous = next[0];
+    // GitHub is often unreachable without the connection; retry a failed check once it is up.
+    if (connected(next[0]) && retryUpdate) { retryUpdate = false; setTimeout(() => softwareUpdate(true), 1500); }
     if (next[0] !== "connecting" && next[0] !== "stopping") await readIdentity();
   }
   if (version === revision) render();
@@ -562,6 +564,7 @@ $("confirm-sub").addEventListener("close", () => {
 const updateAction = $("update-action");
 const updateFeedback = $("update-feedback");
 let availableVersion = "";
+let retryUpdate = false;
 async function softwareUpdate(automatic) {
   if (!invoke) return;
   updateAction.disabled = true;
@@ -580,6 +583,10 @@ async function softwareUpdate(automatic) {
     }
   } catch (err) {
     updateFeedback.textContent = messages[err] || messages.update_check;
+    if (err === "update_check" && !connected(snapshot[0])) {
+      updateFeedback.textContent = "连接后再检查更新";
+      retryUpdate = true;
+    }
     if (err === "update_signature" || err === "update_check") {
       availableVersion = "";
       updateAction.textContent = "检查更新";
