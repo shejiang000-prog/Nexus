@@ -286,6 +286,8 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
     val eligible = remember(visible,problems) { problems?.let { map -> visible.filter { it.favorite !in map } }.orEmpty() }
     fun measure(batch: List<NodeRow> = eligible) {
         if (busy || tunnel.active || physical == null || batch.isEmpty()) return
+        // The user's test wins over the automatic background one.
+        SubscriptionRefresh.stopTests(context)
         busy = true
         tested = 0
         total = batch.size
@@ -298,7 +300,10 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
                 }
                 message = ""
             } catch (e: kotlinx.coroutines.CancellationException) { message = "测试已停止"; throw e }
-            catch (_: Exception) { errorMessage = "测试引擎未就绪，请检查网络后重试" }
+            catch (e: Exception) {
+                android.util.Log.w("NodeProbe", "test failed", e)
+                errorMessage = "测速没能完成，请检查网络后重试"
+            }
             finally { busy = false; probeJob = null; probing = emptySet() }
         }
     }

@@ -44,7 +44,14 @@ internal object NodeProbe {
         val cm = context.getSystemService(ConnectivityManager::class.java)
         val network = checkNotNull(physical(cm))
         val quality = NodeQuality(context, network)
-        check(!TunnelService.state.value.active && CompatEngine.engineLock.tryLock())
+        check(!TunnelService.state.value.active)
+        // A background test that was just stopped can hold the engine for a few more seconds.
+        // No suspension after the lock is taken: it must be released on this thread.
+        val deadline = SystemClock.elapsedRealtime() + 20_000
+        while (!CompatEngine.engineLock.tryLock()) {
+            check(SystemClock.elapsedRealtime() < deadline) { "测试引擎正忙" }
+            delay(100)
+        }
         try {
             val job = currentCoroutineContext().job
             runBlocking(job) {
