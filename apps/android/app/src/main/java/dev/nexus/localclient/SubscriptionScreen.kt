@@ -10,6 +10,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.unit.sp
@@ -213,6 +214,20 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
             finally { busy = false }
         }
     }
+    var updating by remember { mutableStateOf<String?>(null) }
+    fun refreshSource(id: String) {
+        if (busy) return
+        busy = true; updating = id; message = ""; errorMessage = ""
+        scope.launch {
+            try {
+                val ok = withContext(Dispatchers.IO) { runCatching { SubscriptionRefresh.refresh(store, store.get(id), force = true) }.getOrDefault(false) }
+                sources = withContext(Dispatchers.IO) { store.all() }
+                val label = sources.firstOrNull { it.id == id }?.label.orEmpty()
+                val reason = store.appearance.getString("error/" + id, null)
+                if (ok) message = "$label 已更新" else if (reason != null) errorMessage = "更新失败：$reason"
+            } finally { busy = false; updating = null }
+        }
+    }
     val revision by SubscriptionRefresh.revision.collectAsState()
     LaunchedEffect(revision) { sources = withContext(Dispatchers.IO) { store.all() } }
     LaunchedEffect(manageSource) { if (manageSource != null) onManageOpened() }
@@ -408,9 +423,9 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
             Box(Modifier.padding(bottom = Space.sm).animateItem(fadeInSpec=motionTween(Motion.standard),placementSpec=motionSpring(Spring.StiffnessMediumLow,1f),
                 fadeOutSpec=motionTween(Motion.quick))) {
                 SubscriptionCard(source, store, now, { pickSource(source) }, selected = source.id == activeSource, menu = {
-                    SourceMenu(source.label, busy,
+                    SourceMenu(source.label, busy, updating == source.id,
                         refresh = if (source.url.isNotEmpty() && synchronized(SubscriptionRefresh) { source.id !in SubscriptionRefresh.protectedSources })
-                            ({ update { SubscriptionRefresh.refresh(store, source, force = true) } }) else null,
+                            ({ refreshSource(source.id) }) else null,
                         export = { exporting = source; exportConsent = true }, remove = { deleting = source })
                 })
             }
@@ -468,17 +483,25 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
         }) { Text("删除") } }, dismissButton = { SecondaryAction(onClick = { deleting = null }) { Text("取消") } }) }
 }
 
-/** A subscription's ⋯ menu: update, export, delete. */
+/** A subscription's update button, which spins while it runs, and its ⋯ menu: export, delete. */
 @Composable
-private fun SourceMenu(label: String, busy: Boolean, refresh: (() -> Unit)?, export: () -> Unit, remove: () -> Unit) {
+private fun SourceMenu(label: String, busy: Boolean, updating: Boolean, refresh: (() -> Unit)?, export: () -> Unit, remove: () -> Unit) {
     val theme = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
+    if (refresh != null) {
+        val spin = androidx.compose.animation.core.rememberInfiniteTransition(label = "更新订阅")
+        val turn by spin.animateFloat(0f, 360f, androidx.compose.animation.core.infiniteRepeatable(
+            androidx.compose.animation.core.tween(900, easing = androidx.compose.animation.core.LinearEasing)), label = "旋转")
+        IconButton(refresh, enabled = !busy, modifier = Modifier.semantics { contentDescription = "更新$label" }) {
+            GlyphIcon(Glyph.Refresh, Modifier.graphicsLayer { rotationZ = if (updating) turn else 0f }, size = 20.dp,
+                tint = if (updating) palette.signal else theme.onSurfaceVariant)
+        }
+    }
     Box {
         IconButton({ menu = true }, enabled = !busy, modifier = Modifier.semantics { contentDescription = "管理$label" }) {
             Text("⋯", style = MaterialTheme.typography.titleLarge, color = theme.onSurfaceVariant)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = Shapes.control) {
-            if (refresh != null) DropdownMenuItem(text = { Text("更新订阅") }, onClick = { menu = false; refresh() })
             DropdownMenuItem(text = { Text("导出节点") }, onClick = { menu = false; export() })
             DropdownMenuItem(text = { Text("删除", color = theme.error) }, onClick = { menu = false; remove() })
         }
