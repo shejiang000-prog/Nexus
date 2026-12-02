@@ -89,9 +89,10 @@ func TestHealthyProbeBudget(t *testing.T) {
 										n = 1 << 20
 									}
 									received.Add(n)
-									h3.delivered.Add(n)
+									// Same order as stream.Read: the stall and its time, then the bytes.
 									h3.stalledReads.Add(1) // paced origins make Read wait on healthy paths
 									h3.business()
+									h3.delivered.Add(n)
 								}
 							}
 						}()

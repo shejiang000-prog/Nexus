@@ -405,15 +405,18 @@ func (s *stream) Read(p []byte) (int, error) {
 		s.out.CloseWithError(io.ErrClosedPipe)
 	}
 	if n > 0 {
-		if s.l.kind == "h3" {
-			s.l.delivered.Add(uint64(n))
-		}
+		// The selector treats a change in delivered as the signal and then reads the
+		// stall count and the time of the read, so publish those first: new bytes
+		// with an old time would arm a stale pause deadline and cost a needless probe.
 		if !start.IsZero() {
 			if time.Since(start) >= 10*time.Millisecond {
 				s.l.stalledReads.Add(1)
 			}
 		}
 		s.l.business()
+		if s.l.kind == "h3" {
+			s.l.delivered.Add(uint64(n))
+		}
 	}
 	return n, e
 }
@@ -500,10 +503,10 @@ type Association struct {
 func (a *Association) ReadPacket() ([]byte, error) {
 	p, e := a.a.ReadPacket()
 	if e == nil {
+		a.l.business() // before delivered, as in stream.Read
 		if a.l.kind == "h3" {
 			a.l.delivered.Add(uint64(max(1, len(p))))
 		}
-		a.l.business()
 		if labTrace && a.dns {
 			trace("dns_read", a.l.kind, "53")
 		}
