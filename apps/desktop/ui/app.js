@@ -268,6 +268,12 @@ async function sampleTraffic() {
 }
 setInterval(sampleTraffic, 1000);
 
+// Decorative motion rests while another window has the focus.
+const rest = () => document.documentElement.classList.toggle("resting", !document.hasFocus());
+addEventListener("focus", rest);
+addEventListener("blur", rest);
+rest();
+
 // Node latency.
 function showLatency(element, value) {
   if (value === undefined) { element.hidden = true; return; }

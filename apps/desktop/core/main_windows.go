@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 	"unsafe"
@@ -265,6 +266,8 @@ func run(invite, mode string, packets *packetSession) error {
 			}
 			fmt.Printf("ready:%s:%d:%d\n", lane, socks, http)
 			last = lane
+			// Building the routing tables leaves a lot of garbage; hand it back instead of keeping it resident.
+			debug.FreeOSMemory()
 		}
 		select {
 		case <-packets.done():

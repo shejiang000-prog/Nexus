@@ -456,7 +456,30 @@ fn show_window(app: &tauri::AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        page_visible(&window, true);
     }
+}
+
+/// Tells WebView2 whether anyone can see the page. Hiding the window alone leaves the page
+/// animating and drawing in the background; hidden, it stops drawing, slows its timers and
+/// hands back memory.
+fn page_visible(window: &tauri::WebviewWindow, visible: bool) {
+    let _ = window.with_webview(move |page| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        };
+        use windows_core::Interface;
+        let controller = page.controller();
+        let _ = controller.SetIsVisible(visible);
+        if let Ok(webview) = controller.CoreWebView2().and_then(|w| w.cast::<ICoreWebView2_19>()) {
+            let _ = webview.SetMemoryUsageTargetLevel(if visible {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            });
+        }
+    });
 }
 
 /// The notification-area icon: click to open, right-click for 打开 / 退出.
@@ -562,9 +585,20 @@ fn main() {
         // The close button hides the window; Nexus stays in the tray and keeps
         // the connection. 「退出 Nexus」 in the tray menu quits.
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            use tauri::Manager;
+            let Some(main) = window.app_handle().get_webview_window(window.label()) else { return };
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    page_visible(&main, false);
+                }
+                // Minimising and restoring both arrive as a resize.
+                tauri::WindowEvent::Resized(_) => {
+                    let shown = window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+                    page_visible(&main, shown);
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
