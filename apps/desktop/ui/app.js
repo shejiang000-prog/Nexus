@@ -433,7 +433,9 @@ function nodeControls() {
   for (const group of $("sub-groups").children) {
     const sub = catalog.find(row => row.id === group.dataset.id);
     const inUse = active && source === "subscription" && sub?.id === chosenSub;
-    group.querySelector(".refresh").disabled = subBusy || !sub?.refreshable || inUse;
+    // Updating runs in its own core process, so it never touches a running connection.
+    group.querySelector(".refresh").hidden = !sub?.refreshable;
+    group.querySelector(".refresh").disabled = subBusy;
     group.querySelector(".delete").disabled = subBusy || inUse;
     for (const node of group.querySelectorAll(".node")) {
       node.setAttribute("aria-checked", String(source === "subscription" && sub?.id === chosenSub && node.dataset.id === chosenNode));
@@ -521,14 +523,25 @@ function showGroups() {
   nodeControls();
 }
 
+/** Says "已更新" for a moment on the card that was just updated (the cards were rebuilt). */
+function updated(id) {
+  const button = document.querySelector(`#sub-groups [data-id="${CSS.escape(id)}"] .refresh`);
+  if (!button) return;
+  const label = button.querySelector(".refresh-label");
+  button.classList.add("done");
+  label.textContent = "已更新";
+  setTimeout(() => { button.classList.remove("done"); label.textContent = "更新"; }, 2500);
+}
+
 async function manage(action, fields = {}) {
   if (subBusy) return;
   const status = $("sub-feedback");
   subBusy = true;
   status.classList.remove("error");
-  status.textContent = {import_subscription:"正在添加…",update_subscription:"正在刷新…",remove_subscription:"正在删除…"}[action] || "";
+  status.textContent = {import_subscription:"正在添加…",remove_subscription:"正在删除…"}[action] || "";
   const refreshButton = action !== "update_subscription" ? null : document.querySelector(`#sub-groups [data-id="${CSS.escape(fields.id)}"] .refresh`);
   refreshButton?.classList.add("spinning");
+  if (refreshButton) refreshButton.querySelector(".refresh-label").textContent = "更新中";
   render();
   try {
     const rows = await invoke("subscriptions", {action, ...fields});
@@ -540,7 +553,8 @@ async function manage(action, fields = {}) {
       $("import-form").hidden = true;
       $("show-import").hidden = false;
     }
-    const done = {import_subscription:"添加好了",update_subscription:"已更新",remove_subscription:"已删除"}[action] || "";
+    const done = {import_subscription:"添加好了",remove_subscription:"已删除"}[action] || "";
+    if (action === "update_subscription") updated(fields.id);
     status.textContent = done;
     if (done) setTimeout(() => { if (status.textContent === done) status.textContent = ""; }, 2500);
   } catch (err) {
@@ -549,6 +563,7 @@ async function manage(action, fields = {}) {
     loaded = true;
   } finally {
     refreshButton?.classList.remove("spinning");
+    if (refreshButton?.isConnected) refreshButton.querySelector(".refresh-label").textContent = "更新";
     subBusy = false;
     render();
   }

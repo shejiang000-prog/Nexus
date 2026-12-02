@@ -209,7 +209,10 @@ input[type=password]:focus { outline: none; background: var(--glass-strong); bor
 .icon-btn:hover:not(:disabled) { background: var(--glass); color: #fff; }
 .icon-btn:active:not(:disabled) { transform: scale(.88); }
 .icon-btn:disabled { opacity: .35; cursor: default; }
-.icon-btn.spinning .icon { animation: spin .9s linear infinite; }
+.icon-btn.spinning .icon, .btn.spinning .icon { animation: spin .9s linear infinite; }
+.sub .refresh { flex: none; gap: 4px; height: 28px; padding: 0 11px 0 9px; margin: 0 2px; font-size: 13px; }
+.sub .refresh .icon { width: 13px; height: 13px; stroke-width: 2.4; }
+.sub .refresh.done { background: rgba(255,255,255,.32); }
 .icon-btn.probe.spinning .icon { animation: zap .7s ease-in-out infinite; color: #fff; }
 @keyframes zap { 50% { transform: scale(1.25); opacity: .5; } }
 
