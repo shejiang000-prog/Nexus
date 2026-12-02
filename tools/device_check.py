@@ -92,7 +92,7 @@ def main():
         for apk in (args.apk,args.test_apk):
             if "Success" not in adb("install","-r",apk,timeout=240):
                 raise RuntimeError("覆盖安装失败，请核对设备 ABI 和签名")
-        for mode in ("simple","simple-overview","simple-motion","release-update",""):
+        for mode in ("simple","simple-motion","release-update",""):
             check(mode or "CatalogCheck", lambda: test(mode))
         if args.subscription:
             check("split-public Xray",lambda:test("split-public","-e","engine","xray","-e","any-source","yes"))

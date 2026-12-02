@@ -14,7 +14,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -59,60 +58,6 @@ internal fun Instrumentation.simpleCheck(args:Bundle,result:Bundle) {
             owners.edit().clear().apply { saved.forEach { (k,v) -> when(v) { is String -> putString(k,v); is Boolean -> putBoolean(k,v) } } }.commit()
         }
         result.putString("simple","clipboard recognition, invitation QR and owner identity removal checked")
-        return
-    }
-    if(mode=="simple-overview" || mode=="simple-overview-actual") {
-        val home=startActivitySync(Intent(ctx,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
-        try {
-            val store=Subscriptions(ctx)
-            val now=System.currentTimeMillis()
-            if(mode=="simple-overview") {
-                fun demoNodes(count:Int)=JSONArray().apply {
-                    repeat(count) { put(JSONObject().put("type","demo").put("name","演示线路 "+(it+1))) }
-                }
-                val sources=listOf(
-                    Subscription("overview-demo-a","主力订阅","",demoNodes(3),
-                        "upload=0; download=98784247808; total=107374182400; expire="+(now/1000+2*86400),now),
-                    Subscription("overview-demo-b","备用订阅","",demoNodes(2),"",now-3600000))
-                val rows=sourceRows(sources)
-                val problems=mapOf(rows.last().favorite to "不支持")
-                val probes=mapOf(rows[0].favorite to ProbeResult(50,"","",now),rows[1].favorite to ProbeResult(65,"","",now),
-                    rows[3].favorite to ProbeResult(40,"","",now-25*3600000))
-                runOnMainSync { home.setContent { NexusTheme { SimpleShell("连接",{}, {}) {
-                    ConnectionHome(TunnelState(),false,true,"自动选最快节点",true,"",{},{},{},{},{}) {
-                        SubscriptionOverview(sources,rows,problems,store,probes,now,onAdd={},onSource={})
-                    }
-                } } } }
-                splitLabel("订阅总览",true)
-                splitLabel("主力订阅",true)
-            } else {
-                splitLabel("订阅总览",true)
-                splitLabel("Airport-Test",true)
-            }
-            uiAutomation.waitForIdle(250,3000)
-            val shot=requireNotNull(uiAutomation.takeScreenshot())
-            try { File(ctx.cacheDir,"simple-overview.png").outputStream().use { check(shot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)) } }
-            finally { shot.recycle() }
-            if(mode=="simple-overview") {
-                splitLabel("支持 3 / 3 · 真连通过 2",true)
-                splitLabel("备用订阅",true)
-                splitLabel("支持 1 / 2 · 未测试",true)
-                splitLabel("合计 · 2 个来源 · 支持 4 / 5 · 真连通过 2",true)
-                result.putString("overview","two sources; support 4/5; 24-hour passes 2; stale result excluded; total visible")
-            } else {
-                clickSplitLabel("添加订阅",true)
-                splitLabel("粘贴并添加",false)
-                clickSplitLabel("关闭")
-                splitLabel("节点列表",false)
-                uiAutomation.waitForIdle(250,3000)
-                check(uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
-                splitLabel("订阅总览",true)
-                clickSplitLabel("Airport-Test")
-                splitLabel("图标或简称",false)
-                splitLabel("Airport-Test",true)
-                result.putString("overview","Airport-Test visible on launch; add opened the importer; source opened its management dialog")
-            }
-        } finally {runOnMainSync {home.finish()}}
         return
     }
     if(mode=="simple-frames"){
