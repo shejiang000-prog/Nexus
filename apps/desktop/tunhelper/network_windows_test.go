@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
@@ -129,5 +130,15 @@ func TestRecoveryOwner(t *testing.T) {
 	}
 	if err := finishRecovery(nil, "owner", fail, clear); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRemovedAdapterIsAbsent(t *testing.T) {
+	guid, err := windows.GenerateGUID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := guidLUID(&guid); !absent(err) {
+		t.Fatalf("unknown adapter GUID returned %v", err)
 	}
 }

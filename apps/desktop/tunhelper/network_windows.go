@@ -127,6 +127,16 @@ func absent(err error) bool {
 	return errors.Is(err, windows.ERROR_NOT_FOUND) || errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_DEVICE_NOT_CONNECTED)
 }
 
+// ConvertInterfaceGuidToLuid reports a removed adapter's GUID as
+// ERROR_INVALID_PARAMETER, not as not-found. The GUID itself was parsed already.
+func guidLUID(guid *windows.GUID) (winipcfg.LUID, error) {
+	luid, err := winipcfg.LUIDFromGUID(guid)
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		err = windows.ERROR_NOT_FOUND
+	}
+	return luid, err
+}
+
 // Windows has connected LAN, loopback, and multicast rows on most machines.
 // These ranges may stay on their original interfaces.
 var localPrefixes = []netip.Prefix{
@@ -356,7 +366,7 @@ func removeOwnedAdapter(r *netRecord) error {
 	if e != nil {
 		return e
 	}
-	luid, e := winipcfg.LUIDFromGUID(&guid)
+	luid, e := guidLUID(&guid)
 	if e != nil && !absent(e) {
 		return e
 	}
@@ -429,7 +439,7 @@ func removeOwnedAdapter(r *netRecord) error {
 	// journal until the IP interface and its routing state have disappeared.
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		id, err := winipcfg.LUIDFromGUID(&guid)
+		id, err := guidLUID(&guid)
 		if err == nil {
 			_, err = id.Interface()
 		}
