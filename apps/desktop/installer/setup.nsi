@@ -138,7 +138,20 @@ Var Ticket
     StrCpy $Ticket "$4-$5"
     ExecShellWait "runas" "$INSTDIR\app\uninstall.exe" "$1 /Ticket=$Ticket" SW_SHOWNORMAL $0
   !else
-    ExecShellWait "runas" "$EXEPATH" "$1" SW_SHOWNORMAL $0
+    ; The worker's exit code decides whether to open Nexus below. ExecShellWait
+    ; waits but never reports it, so ask Windows for the process and its code.
+    StrCpy $0 ""
+    System::Call '*(&l4,i 0x40,p $HWNDPARENT,t "runas",t "$EXEPATH",t "$1",p 0,i 1,p,p,p,p,p,p,p)p.r6'
+    System::Call 'shell32::ShellExecuteExW(p r6)i.r7'
+    ${If} $7 = 0
+      SetErrors
+    ${Else}
+      System::Call '*$6(i,i,p,p,p,p,p,i,p,p,p,p,p,p,p.r8)'
+      System::Call 'kernel32::WaitForSingleObject(p r8,i -1)'
+      System::Call 'kernel32::GetExitCodeProcess(p r8,*i.r0)'
+      System::Call 'kernel32::CloseHandle(p r8)'
+    ${EndIf}
+    System::Free $6
   !endif
   IfErrors permission_failed
   !if "${prefix}" == "un."
