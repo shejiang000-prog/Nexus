@@ -98,8 +98,23 @@ Var Ticket
     ClearErrors
     ${GetOptions} $2 "/NexusMachine" $1
     ${If} ${Errors}
-      !insertmacro Fail "请从普通用户会话打开安装程序，以便恢复该用户的网络设置。"
+      ; With UAC off or the built-in Administrator, the full token is the
+      ; signed-in user's only token (TokenElevationTypeDefault), so this is
+      ; already their own session. Only a split-token elevation may belong
+      ; to another account (over-the-shoulder UAC).
+      StrCpy $7 0
+      System::Call 'advapi32::OpenProcessToken(p -1,i 0x8,*p .r6)i.r0'
+      ${If} $0 != 0
+        System::Call 'advapi32::GetTokenInformation(p r6,i 18,*i .r7,i 4,*i .r8)i.r0'
+        System::Call 'kernel32::CloseHandle(p r6)'
+      ${EndIf}
+      ${If} $7 != 1
+        !insertmacro Fail "请直接双击打开安装程序，不要用“以管理员身份运行”。"
+      ${EndIf}
+      StrCpy $3 "User"
     ${EndIf}
+  ${EndIf}
+  ${If} $3 == "Admin"
     System::Call 'kernel32::CreateMutexW(p 0,i 1,w "Global\NexusDesktopMaintenance-fa53d024") p .r4 ?e'
     Pop $5
     ${If} $4 == 0
