@@ -59,7 +59,7 @@ const messages = {
   tun_driver: "虚拟网卡驱动加载失败，请重新安装 Nexus。",
   tun_conflict: "和别的 VPN 冲突了，先关掉它的 TUN 模式。",
   tun_session: "全部流量的通道断了，检查网络后重新连接。",
-  tun_recovery: "上次的网络设置没能恢复，重新打开 Nexus 并允许恢复。",
+  tun_recovery: "上次的网络设置没能恢复，再连接一次会重新尝试。",
   tun_version: "程序版本不一致，请重新安装 Nexus。",
   tun_recovering: "正在恢复上次的网络设置，稍等一下再连。",
   update_busy: "正在更新，稍等一下。",

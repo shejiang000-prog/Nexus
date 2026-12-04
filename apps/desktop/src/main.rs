@@ -173,6 +173,10 @@ fn monitor(mut child: Child) {
     let _ = child.wait();
     let mut core = CORE.lock().unwrap();
     restore(&mut core);
+    if terminal == "tun_recovery" {
+        // The window only hides on close, so the next TUN connect must retry recovery.
+        core.tun_supported = Some(false);
+    }
     core.status = if core.status == "stopping" {
         if terminal == "tun_recovery" {
             core.notice = terminal;
@@ -441,7 +445,8 @@ fn recover_tun() -> Result<(), &'static str> {
 fn check_tun_support() -> Result<(), &'static str> {
     let result = recover_tun();
     let mut core = CORE.lock().unwrap();
-    core.tun_supported = Some(matches!(result, Ok(()) | Err("tun_admin" | "tun_recovery")));
+    // A failed recovery is retried before the next TUN connect.
+    core.tun_supported = Some(matches!(result, Ok(()) | Err("tun_admin")));
     if let Err(code) = result {
         core.notice = code;
     } else if core.notice.starts_with("tun_") || core.notice == "missing" {
