@@ -36,12 +36,15 @@ internal object ReleaseUpdates {
         return if(difference!=null && difference.first>difference.second)
             ReleaseInfo(tag,json.optString("body").take(600).trim()) else null
     }
-    private fun fetch(ctx:Context):String {
+    /** The VPN when one is up (GitHub is often blocked without it), else the default network. */
+    fun network(ctx:Context):android.net.Network {
         val cm=ctx.getSystemService(ConnectivityManager::class.java)
         val active=cm.activeNetwork ?: error("offline")
         fun isVpn(n:android.net.Network)=cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true
-        val net=if(isVpn(active)) active else cm.allNetworks.firstOrNull(::isVpn) ?: active.takeUnless { TunnelService.state.value.vpn } ?: error("offline")
-        val c=net.openConnection(URL("https://api.github.com/repos/shejiang000-prog/Nexus/releases/latest")) as HttpsURLConnection
+        return if(isVpn(active)) active else cm.allNetworks.firstOrNull(::isVpn) ?: active.takeUnless { TunnelService.state.value.vpn } ?: error("offline")
+    }
+    private fun fetch(ctx:Context):String {
+        val c=network(ctx).openConnection(URL("https://api.github.com/repos/shejiang000-prog/Nexus/releases/latest")) as HttpsURLConnection
         return try {
             c.connectTimeout=6000;c.readTimeout=6000;c.useCaches=false;c.instanceFollowRedirects=false
             c.setRequestProperty("User-Agent","Nexus/"+BuildConfig.VERSION_NAME)

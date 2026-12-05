@@ -66,6 +66,7 @@ internal fun ReleaseStartup(){
     var consent by remember {mutableStateOf(prefs.getBoolean("boot-needs-consent",false))}
     var dismissed by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf("")}
     val latest by ReleaseUpdates.available.collectAsState()
+    val scope=rememberCoroutineScope()
     LaunchedEffect(Unit){ReleaseUpdates.check(ctx)}
     val tunnel by TunnelService.state.collectAsState()
     LaunchedEffect(tunnel.connectedAt){ if(ReleaseUpdates.connected()) ReleaseUpdates.check(ctx,afterConnect=true) }
@@ -79,9 +80,25 @@ internal fun ReleaseStartup(){
     }else latest?.takeIf {it.tag!=dismissed}?.let {release->
         AlertDialog(onDismissRequest={dismissed=release.tag},title={Text("有新版本 "+release.version)},
             text={Text(release.summary.ifEmpty {"可在 GitHub 查看此版本。"})},
-            confirmButton={PrimaryAction({dismissed=release.tag;browse(ctx,release.page)}){Text("去下载")}},
+            confirmButton={PrimaryAction({dismissed=release.tag;scope.launch {AppUpdate.start(ctx,release)}}){Text("更新")}},
             dismissButton={SecondaryAction({dismissed=release.tag}){Text("稍后")}})
     }
+    // The installer's confirmation needs Nexus in front; this composable lives as long as the activity.
+    val update by AppUpdate.state.collectAsState()
+    LaunchedEffect(update){
+        (update as? AppUpdate.State.Failed)?.let { android.widget.Toast.makeText(ctx,it.message,android.widget.Toast.LENGTH_SHORT).show() }
+        val step=update as? AppUpdate.State.Confirm ?: return@LaunchedEffect
+        AppUpdate.state.value=AppUpdate.State.Installing
+        try { ctx.startActivity(step.intent) }
+        catch(_:Exception){ AppUpdate.state.value=AppUpdate.State.Failed("安装没成功，再试一次") }
+    }
+}
+
+internal fun updateLabel(state:AppUpdate.State)=when(state) {
+    is AppUpdate.State.Downloading->"正在下载 "+state.percent+"%"
+    AppUpdate.State.Installing,is AppUpdate.State.Confirm->"正在安装…"
+    is AppUpdate.State.Failed->state.message
+    AppUpdate.State.Idle->null
 }
 
 @Composable
@@ -99,8 +116,11 @@ internal fun UpdateSettings(){
         ListRow("自动检查更新","有新版本时提醒你",GroupPlace.First,
             trailing={ Switch(auto,{auto=it;prefs.edit().putBoolean("automatic",it).apply()},colors=switchColors()) })
         val release=latest
-        if(release!=null) ListRow("有新版本 "+release.version,release.summary.lines().firstOrNull { it.isNotBlank() }.orEmpty().take(80),GroupPlace.Last,
-            trailing={ LinkLabel("去下载") }) { browse(ctx,release.page) }
+        val update by AppUpdate.state.collectAsState()
+        val working=update is AppUpdate.State.Downloading || update is AppUpdate.State.Installing || update is AppUpdate.State.Confirm
+        if(release!=null) ListRow("有新版本 "+release.version,
+            updateLabel(update) ?: release.summary.lines().firstOrNull { it.isNotBlank() }.orEmpty().take(80),GroupPlace.Last,
+            enabled=!working,trailing={ if(!working) LinkLabel("更新") }) { scope.launch {AppUpdate.start(ctx,release)} }
         else ListRow("检查更新",when { busy->"正在检查…"; checked->"当前 "+BuildConfig.VERSION_NAME+" 已是最新"
             failed->if(ReleaseUpdates.connected()) "暂时检查不了更新" else "连接后再检查更新"; else->"当前版本 "+BuildConfig.VERSION_NAME },
             GroupPlace.Last,enabled=!busy) { busy=true;scope.launch {try{checked=ReleaseUpdates.check(ctx,true);failed=!checked}finally{busy=false}} }

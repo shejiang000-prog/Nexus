@@ -60,8 +60,11 @@ class TunnelService : VpnService() {
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val prefs = getSharedPreferences("local", 0)
-        val boot = intent?.action == "resume-boot"
-        if (boot && (!prefs.getBoolean("boot-connect",false) || VpnService.prepare(this)!=null || tun!=null)) {
+        // An in-app update replaced the process while connected: reconnect like a boot resume,
+        // without requiring the boot-connect setting.
+        val update = intent?.action == "resume-update"
+        val boot = intent?.action == "resume-boot" || update
+        if (boot && ((!update && !prefs.getBoolean("boot-connect",false)) || VpnService.prepare(this)!=null || tun!=null)) {
             if(tun==null) stopSelf(startId)
             return if(tun==null) START_NOT_STICKY else START_STICKY
         }
