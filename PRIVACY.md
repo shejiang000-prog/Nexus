@@ -4,7 +4,7 @@ Nexus 不设账号，不收集或向开发者上传个人数据、活动记录�
 
 订阅、节点配置和本机私钥保存在应用私有存储或 Android Keystore，应用禁止系统备份。你导入订阅时会联系所填来源，刷新时也会联系该来源。连接节点会与所选服务通信。私人服务器管理通过 SSH 直连你指定的服务器，首次绑定密码仅用于本次登录。创建或领取邀请会联系指定服务器。你主动分享的 V2 邀请、兼容协议链接和订阅由你保管。
 
-检查更新仅请求 https://api.github.com/repos/shejiang000-prog/Nexus/releases/latest，使用 Nexus/版本号 作为 User-Agent。GitHub 能看到正常网络请求的来源地址。可在设置中关闭自动检查。「去下载」会打开系统浏览器。
+检查更新仅请求 https://api.github.com/repos/shejiang000-prog/Nexus/releases/latest，使用 Nexus/版本号 作为 User-Agent。GitHub 能看到正常网络请求的来源地址。可在设置中关闭自动检查。手机版点「更新」时，先从 https://liuguang.club/dl/nexus/android 下载安装包，不可用时改从 GitHub 下载；两处都只能看到正常网络请求的来源地址。安装前会核对安装包的签名，安装由系统完成并需要你确认。
 
 节点真连测试首先访问 https://cp.cloudflare.com/generate_204 ，失败后访问 https://example.com/ 。网页诊断和自动备用节点验证也会访问 https://example.com/ 。手动 1 MiB 下载测速访问 https://speed.cloudflare.com/__down?bytes=1048576 ，上传测速访问 https://speed.cloudflare.com/__up 。主动查询出口时访问 https://ipinfo.io/json 。服务提供方会看到请求所使用的出口地址。连接后，经节点的 DNS 查询默认发往 1.1.1.1。节点自身的域名由当前网络的 DNS 解析。
 
