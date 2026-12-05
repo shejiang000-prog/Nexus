@@ -997,19 +997,19 @@ function checkupRows(target, r, connectedNow) {
   }
   if (target.sub) {
     const left = target.sub.expire > 0 ? target.sub.expire * 1000 - Date.now() : null;
-    rows.push(left !== null && left <= 0 ? ["fail", "订阅", "订阅已经到期。续费后，在节点页点刷新按钮更新订阅。"]
-      : target.sub.remaining === 0 ? ["fail", "订阅", "流量用完了。续费或等流量重置后，在节点页刷新订阅。"]
+    rows.push(left !== null && left <= 0 ? ["fail", "订阅", "订阅已经到期。续费后，在「订阅」页点「更新」。"]
+      : target.sub.remaining === 0 ? ["fail", "订阅", "流量用完了。续费或等流量重置后，在「订阅」页点「更新」。"]
       : ["ok", "订阅", allowance(target.sub).parts.join(" · ") || "正常"]);
   }
   if (target.name) {
     const title = "节点 · " + target.name;
-    if (r.dns === false) rows.push(["fail", title, "节点的域名解析不了。先刷新订阅；还不行就换个网络（比如手机热点）试试。"]);
+    if (r.dns === false) rows.push(["fail", title, "节点的域名解析不了。先在「订阅」页点「更新」；还不行就换个网络（比如手机热点）试试。"]);
     else if (r.reach === false) rows.push(["fail", title, "连不上节点的服务器。这个节点可能挂了或 IP 被封了，换一个节点试试。"]);
     else if (r.handshake === false) rows.push(["fail", title,
       target.request.v2 ? "私人节点没有回应。服务器可能关机了，或者 IP 被封了。"
       : r.udpBlocked ? "现在的网络封了 UDP，Hysteria2 这类节点用不了。换一个 VLESS、Trojan 之类的节点就行。"
       : r.quic ? "节点没有回应。可能节点挂了，或者这个网络限制了 UDP。换一个节点试试。"
-      : "能连上服务器，但握手没通过。先刷新订阅；还不行多半是这条线路被干扰了，换一个节点。"]);
+      : "能连上服务器，但握手没通过。先在「订阅」页点「更新」；还不行多半是这条线路被干扰了，换一个节点。"]);
     else if (r.handshake) rows.push([r.latency > 2000 ? "warn" : "ok", title, "握手成功 · " + r.latency + " ms" + (r.latency > 2000 ? "，有点慢" : "")]);
   } else {
     rows.push(["warn", "节点", "还没选节点。先添加订阅，或粘贴朋友的邀请。"]);
