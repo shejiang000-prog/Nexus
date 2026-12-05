@@ -345,6 +345,8 @@ pub fn enable(port: u16) -> Result<()> {
         return result;
     }
     *owner = Some(file);
+    // Best effort: browsers already work through WinINet.
+    let _ = super::proxy_env::set(&dir, port);
     Ok(())
 }
 
@@ -353,7 +355,9 @@ pub fn restore() -> Result<()> {
     if owner.is_none() {
         return Ok(());
     }
-    let result = recover_locked(&WinInet, &directory()?);
+    let dir = directory()?;
+    let env = super::proxy_env::restore(&dir);
+    let result = recover_locked(&WinInet, &dir).and(env);
     if result != Err(ERROR) {
         *owner = None;
     }
@@ -365,12 +369,14 @@ pub fn recover() -> Result<()> {
     let dir = directory()?;
     if owner.is_some()
         || (!dir.join(JOURNAL).try_exists().map_err(|_| ERROR)?
-            && !dir.join(PENDING).try_exists().map_err(|_| ERROR)?)
+            && !dir.join(PENDING).try_exists().map_err(|_| ERROR)?
+            && !super::proxy_env::pending(&dir))
     {
         return Ok(());
     }
     let _lock = lock(&dir)?;
-    recover_locked(&WinInet, &dir)
+    let env = super::proxy_env::restore(&dir);
+    recover_locked(&WinInet, &dir).and(env)
 }
 
 /// Ports of a proxy on this computer that Windows is set to use. A proxy app
@@ -421,7 +427,9 @@ pub fn clear_dead_local_proxy() -> Result<()> {
     if owner.is_some() {
         return Err(BUSY);
     }
-    let _lock = lock(&directory()?)?;
+    let dir = directory()?;
+    let _lock = lock(&dir)?;
+    super::proxy_env::restore(&dir)?;
     let connection = WinInet.connection()?;
     let mut settings = WinInet.read(&connection)?;
     if dead_ports(&settings).is_none() {

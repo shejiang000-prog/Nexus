@@ -5,6 +5,7 @@ mod feedback;
 mod import_link;
 mod owner;
 mod probes;
+mod proxy_env;
 mod subscriptions;
 mod system_proxy;
 mod updates;
