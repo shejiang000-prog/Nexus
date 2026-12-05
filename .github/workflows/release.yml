@@ -195,7 +195,6 @@ jobs:
           if [[ "$WINDOWS_RESULT" == 'success' ]]; then
             (cd ../windows && echo "$WINDOWS_MANIFEST  WINDOWS-SHA256SUMS.txt" | sha256sum --check --strict && sha256sum --check --strict WINDOWS-SHA256SUMS.txt)
             test -s ../windows/latest.json || { echo 'Configure the updater signing secrets before publishing a release.'; exit 1; }
-            cat ../windows/windows-release.txt >> release-notes.md
             windows_assets=(../windows/*)
           fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Nexus ${GITHUB_REF_NAME#v}" --notes-file release-notes.md "Nexus-${GITHUB_REF_NAME#v}-arm64.apk" "Nexus-${GITHUB_REF_NAME#v}-universal.apk" nexus-node-linux-amd64 nexus-node-linux-arm64 SHA256SUMS.txt "${windows_assets[@]}"

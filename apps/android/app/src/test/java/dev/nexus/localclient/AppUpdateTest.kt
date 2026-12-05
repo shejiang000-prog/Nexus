@@ -24,4 +24,12 @@ class AppUpdateTest {
         assertFalse(AppUpdate.allowedHost("evilgithubusercontent.com"))
         assertFalse(AppUpdate.allowedHost("example.com"))
     }
+
+    @Test
+    fun readsTheMirroredFileName() {
+        assertEquals("Nexus-2.3.2-universal.apk", AppUpdate.servedName("attachment; filename=Nexus-2.3.2-universal.apk"))
+        assertEquals("Nexus-2.3.2-universal.apk", AppUpdate.servedName("attachment; filename=\"Nexus-2.3.2-universal.apk\"; size=1"))
+        assertEquals(null, AppUpdate.servedName("attachment"))
+        assertEquals(null, AppUpdate.servedName(null))
+    }
 }

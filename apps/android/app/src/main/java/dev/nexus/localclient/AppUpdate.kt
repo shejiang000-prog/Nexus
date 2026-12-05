@@ -48,6 +48,17 @@ internal object AppUpdate {
     /** GitHub serves release assets from github.com, then redirects to its asset CDN. */
     internal fun allowedHost(host: String) = host == "github.com" || host.endsWith(".githubusercontent.com")
 
+    /**
+     * The 流光 panel keeps a verified copy of the latest universal APK and is much faster than
+     * GitHub from China. A copy is used only if it is the announced version, so a mirror that
+     * hasn't caught up (or a network that blocks it) falls through to GitHub.
+     */
+    internal val MIRRORS = listOf("https://liuguang.club/dl/nexus/android")
+
+    /** The file name in a Content-Disposition header, e.g. `attachment; filename=Nexus-2.3.2-universal.apk`. */
+    internal fun servedName(header: String?) =
+        header?.substringAfter("filename=", "")?.substringBefore(';')?.trim()?.trim('"')?.takeIf { it.isNotEmpty() }
+
     suspend fun start(ctx: Context, release: ReleaseInfo) = withContext(Dispatchers.IO) {
         if (!lock.tryLock()) return@withContext
         try {
@@ -56,7 +67,11 @@ internal object AppUpdate {
             val apk = File(dir, "nexus.apk")
             state.value = State.Downloading(0)
             try {
-                download(app, assetUrl(release), apk) { state.value = State.Downloading(it) }
+                val copy = assetName(release.version, arrayOf())
+                val mirrored = MIRRORS.any { url ->
+                    runCatching { download(app, url, apk, copy) { state.value = State.Downloading(it) } }.isSuccess
+                }
+                if (!mirrored) download(app, assetUrl(release), apk) { state.value = State.Downloading(it) }
             } catch (_: Exception) {
                 state.value = State.Failed(if (ReleaseUpdates.connected()) "下载没成功，再试一次" else "下载没成功，连接后再试")
                 return@withContext
@@ -79,18 +94,20 @@ internal object AppUpdate {
         }
     }
 
-    private fun download(ctx: Context, url: String, out: File, progress: (Int) -> Unit) {
+    /** With [mirror] set, [url] is a mirror: no redirects, and it must serve that file name. */
+    private fun download(ctx: Context, url: String, out: File, mirror: String? = null, progress: (Int) -> Unit) {
         val net = ReleaseUpdates.network(ctx)
         var target = URL(url)
         repeat(5) {
-            check(target.protocol == "https" && allowedHost(target.host))
+            check(target.protocol == "https" && (mirror != null || allowedHost(target.host)))
             val c = net.openConnection(target) as HttpsURLConnection
             try {
                 c.connectTimeout = 10_000; c.readTimeout = 30_000; c.useCaches = false; c.instanceFollowRedirects = false
                 c.setRequestProperty("User-Agent", "Nexus/" + BuildConfig.VERSION_NAME)
                 when (c.responseCode) {
-                    301, 302, 303, 307, 308 -> target = URL(target, c.getHeaderField("Location") ?: error("redirect"))
+                    301, 302, 303, 307, 308 -> target = if (mirror != null) error("mirror redirect") else URL(target, c.getHeaderField("Location") ?: error("redirect"))
                     200 -> {
+                        check(mirror == null || servedName(c.getHeaderField("Content-Disposition")) == mirror)
                         val total = c.contentLengthLong
                         check(total <= MAX_APK)
                         var done = 0L

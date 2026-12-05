@@ -66,6 +66,7 @@ internal fun ReleaseStartup(){
     var consent by remember {mutableStateOf(prefs.getBoolean("boot-needs-consent",false))}
     var dismissed by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf("")}
     val latest by ReleaseUpdates.available.collectAsState()
+    val update by AppUpdate.state.collectAsState()
     val scope=rememberCoroutineScope()
     LaunchedEffect(Unit){ReleaseUpdates.check(ctx)}
     val tunnel by TunnelService.state.collectAsState()
@@ -78,14 +79,21 @@ internal fun ReleaseStartup(){
         val close={restricted=false;prefs.edit().remove("boot-restricted").apply();Unit}
         AlertDialog(onDismissRequest=close,title={Text("系统限制了开机连接")},text={Text("请在连接页手动连接，或在系统 VPN 设置中开启始终连接。")},confirmButton={PrimaryAction(close){Text("知道了")}})
     }else latest?.takeIf {it.tag!=dismissed}?.let {release->
+        // The dialog stays up while downloading so the tap visibly does something.
+        val downloading=update as? AppUpdate.State.Downloading
         AlertDialog(onDismissRequest={dismissed=release.tag},title={Text("有新版本 "+release.version)},
-            text={Text(release.summary.ifEmpty {"可在 GitHub 查看此版本。"})},
-            confirmButton={PrimaryAction({dismissed=release.tag;scope.launch {AppUpdate.start(ctx,release)}}){Text("更新")}},
-            dismissButton={SecondaryAction({dismissed=release.tag}){Text("稍后")}})
+            text={
+                if(downloading!=null) Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Text(updateLabel(downloading).orEmpty())
+                    LinearProgressIndicator({downloading.percent/100f},Modifier.fillMaxWidth())
+                } else Text((update as? AppUpdate.State.Failed)?.message ?: release.summary.ifEmpty {"可在 GitHub 查看此版本。"})
+            },
+            confirmButton={ if(downloading==null) PrimaryAction({scope.launch {AppUpdate.start(ctx,release)}}){Text("更新")} },
+            dismissButton={SecondaryAction({dismissed=release.tag}){Text(if(downloading!=null)"后台下载" else "稍后")}})
     }
     // The installer's confirmation needs Nexus in front; this composable lives as long as the activity.
-    val update by AppUpdate.state.collectAsState()
     LaunchedEffect(update){
+        if(update is AppUpdate.State.Installing || update is AppUpdate.State.Confirm) latest?.let {dismissed=it.tag}
         (update as? AppUpdate.State.Failed)?.let { android.widget.Toast.makeText(ctx,it.message,android.widget.Toast.LENGTH_SHORT).show() }
         val step=update as? AppUpdate.State.Confirm ?: return@LaunchedEffect
         AppUpdate.state.value=AppUpdate.State.Installing
