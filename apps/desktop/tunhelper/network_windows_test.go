@@ -24,7 +24,7 @@ func TestCompetingRoutes(t *testing.T) {
 		return r
 	}
 	peers := map[winipcfg.LUID]peerInterface{
-		wifi: {up: true, physical: true, metric4: 25, metric6: 20, subnets: []netip.Prefix{netip.MustParsePrefix("2001:db8:d::/64")}},
+		wifi: {up: true, physical: true, metric4: 25, metric6: 20},
 		vpn:  {up: true, metric4: 5, metric6: 1},
 	}
 	plan, _ := changesFor("full", nil)
@@ -36,13 +36,23 @@ func TestCompetingRoutes(t *testing.T) {
 	if err := checkRoutes(own, plan, nil, base, peers); err != nil {
 		t.Fatal("ordinary upstream and LAN", err)
 	}
+	// No VPN running: a DHCPv6 /128 address's on-link /64, Teredo, a CGNAT overlay.
+	for _, benign := range []winipcfg.MibIPforwardRow2{
+		row(wifi, "2001:db8:e::/64", "::", 0), row(vpn, "2001::/32", "::", 0),
+		row(vpn, "100.64.0.0/10", "0.0.0.0", 0), row(vpn, "203.0.113.0/24", "10.0.1.1", 0),
+	} {
+		if err := checkRoutes(own, plan, nil, append(slices.Clone(base), benign), peers); err != nil {
+			t.Fatal("benign route rejected", benign.DestinationPrefix.Prefix(), err)
+		}
+	}
 	if err := checkRoutes(own, plan, nil, nil, peers); !errors.Is(err, noPhysicalDefault) {
 		t.Fatal("temporary loss of the upstream during a handover", err)
 	}
 	for _, other := range []winipcfg.MibIPforwardRow2{
 		row(vpn, "0.0.0.0/0", "10.0.1.1", 30), row(vpn, "::/0", "fe80::2", 0),
 		row(vpn, "0.0.0.0/2", "0.0.0.0", 0), row(vpn, "2000::/3", "::", 0),
-		row(wifi, "8.8.8.8/32", "192.168.1.1", 0),
+		row(wifi, "8.8.8.8/32", "192.168.1.1", 0), row(vpn, "1.1.1.1/32", "0.0.0.0", 0),
+		row(vpn, "2606:4700::/32", "::", 0), row(wifi, "0.0.0.0/1", "0.0.0.0", 0),
 	} {
 		if err := checkRoutes(own, plan, nil, append(slices.Clone(base), other), peers); !errors.Is(err, routeConflict) {
 			t.Fatal("competing route accepted", other.DestinationPrefix.Prefix(), err)
@@ -62,8 +72,15 @@ func TestFixedNetworkOwnership(t *testing.T) {
 	if err != nil || !slices.Equal(initial, []string{"interface:4", "address:192.0.2.1/32", "route:192.0.2.0/24", "route:198.51.100.0/24", "route:203.0.113.0/24"}) {
 		t.Fatal("test mode widened")
 	}
-	if _, err = changesFor("full", []netip.Addr{netip.MustParseAddr("fe80::1%8")}); !errors.Is(err, unsafeNetwork) {
-		t.Fatal("uncapturable resolver accepted")
+	// An IPv6 router's fe80::1 or a local resolver is left to the DNS guard.
+	scoped, err := changesFor("full", []netip.Addr{netip.MustParseAddr("fe80::1%8"), netip.MustParseAddr("fe80::1"), netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.168.1.1")})
+	if plain, _ := changesFor("full", []netip.Addr{netip.MustParseAddr("192.168.1.1")}); err != nil || !slices.Equal(scoped, plain) {
+		t.Fatal("scoped resolver blocked capture", scoped, err)
+	}
+	for err, code := range map[error]string{routeConflict: "tun_conflict", noPhysicalDefault: "tun_network", unsafeNetwork: "tun_network", busyNetwork: "tun_busy"} {
+		if networkErrorCode(err) != code {
+			t.Fatal("misreported", err)
+		}
 	}
 	before, _ := changesFor("full", []netip.Addr{netip.MustParseAddr("192.168.1.1")})
 	after, _ := changesFor("full", []netip.Addr{netip.MustParseAddr("10.0.0.1")})

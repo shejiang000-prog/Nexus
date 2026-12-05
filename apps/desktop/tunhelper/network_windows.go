@@ -36,8 +36,14 @@ func changesFor(mode string, resolvers []netip.Addr) ([]string, error) {
 	routes := map[netip.Prefix]bool{}
 	for _, ip := range resolvers {
 		ip = ip.Unmap()
-		if !ip.IsValid() || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.Zone() != "" {
+		if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() {
 			return nil, unsafeNetwork
+		}
+		// Loopback and scoped resolvers (IPv6 routers often hand out fe80::1)
+		// cannot be routed into TUN. The DNS guard already blocks queries to
+		// them outside TUN, so Windows falls back to the TUN resolvers.
+		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.Zone() != "" {
+			continue
 		}
 		routes[netip.PrefixFrom(ip, ip.BitLen())] = true
 	}
@@ -64,7 +70,6 @@ func prefixed(label string, values []string) []string {
 type peerInterface struct {
 	up, physical     bool
 	metric4, metric6 uint32
-	subnets          []netip.Prefix
 }
 
 func peerNetwork(ours winipcfg.LUID) (map[winipcfg.LUID]peerInterface, []netip.Addr, error) {
@@ -89,18 +94,6 @@ func peerNetwork(ours winipcfg.LUID) (map[winipcfg.LUID]peerInterface, []netip.A
 				return nil, nil, err
 			}
 			p.physical = row.InterfaceAndOperStatusFlags&winipcfg.IAOSFHardwareInterface != 0
-		}
-		if p.physical {
-			for u := a.FirstUnicastAddress; u != nil; u = u.Next {
-				ip, ok := netip.AddrFromSlice(u.Address.IP())
-				if !ok {
-					return nil, nil, unsafeNetwork
-				}
-				n := netip.PrefixFrom(ip.Unmap(), int(u.OnLinkPrefixLength)).Masked()
-				if n.IsValid() && n.Bits() >= 16 {
-					p.subnets = append(p.subnets, n)
-				}
-			}
 		}
 		peers[a.LUID] = p
 		for d := a.FirstDNSServerAddress; d != nil; d = d.Next {
@@ -150,6 +143,23 @@ func within(routes []netip.Prefix, n netip.Prefix) bool {
 	return slices.ContainsFunc(routes, func(v netip.Prefix) bool { return n.Bits() >= v.Bits() && v.Contains(n.Addr()) })
 }
 
+// Another adapter's route only competes with capture if it takes a large part of
+// the address space (VPN split defaults such as 0.0.0.0/2 or 2000::/3), steals
+// the TUN resolvers, or is a public exception via the physical gateway. On-link
+// LAN rows (a DHCPv6 /128 address still has an on-link /64) and narrow overlay
+// or transition routes (Teredo 2001::/32, CGNAT 100.64.0.0/10) leave it intact.
+func competes(p peerInterface, row winipcfg.MibIPforwardRow2, n netip.Prefix) bool {
+	if n.Addr().Is4() && n.Bits() < 8 || n.Addr().Is6() && n.Bits() < 16 {
+		return true
+	}
+	for _, v := range fullDNS {
+		if n.Contains(netip.MustParseAddr(v)) {
+			return true
+		}
+	}
+	return p.physical && !row.NextHop.Addr().IsUnspecified()
+}
+
 func checkRoutes(id winipcfg.LUID, planned, existing []string, all []winipcfg.MibIPforwardRow2, peers map[winipcfg.LUID]peerInterface) error {
 	found := map[string]bool{}
 	type defaultPath struct {
@@ -183,8 +193,7 @@ func checkRoutes(id winipcfg.LUID, planned, existing []string, all []winipcfg.Mi
 				if !exists || metric < v.metric || metric == v.metric && !p.physical {
 					best[is4] = defaultPath{metric, p.physical}
 				}
-			} else if !within(localPrefixes, n) && !(p.physical && row.NextHop.Addr().IsUnspecified() && within(p.subnets, n)) {
-				// Includes VPN split-default /2, v6 /3 and public host exceptions via a gateway.
+			} else if !within(localPrefixes, n) && competes(p, row, n) {
 				return routeConflict
 			}
 		}

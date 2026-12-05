@@ -79,6 +79,8 @@ fn error_label(line: &str) -> &'static str {
         "error:tun_driver" => "tun_driver",
         "error:tun_session" => "tun_session",
         "error:tun_conflict" => "tun_conflict",
+        "error:tun_network" => "tun_network",
+        "error:tun_busy" => "tun_busy",
         "error:tun_recovery" => "tun_recovery",
         "error:local_port" => "local_port",
         "error:no_identity" => "no_identity",

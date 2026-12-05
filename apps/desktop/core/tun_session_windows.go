@@ -218,6 +218,10 @@ func startTunHelper(mode string) (*tunPipe, error) {
 		return nil, tunFailure("tun_conflict")
 	case 4:
 		return nil, tunFailure("tun_recovery")
+	case 5:
+		return nil, tunFailure("tun_network")
+	case 6:
+		return nil, tunFailure("tun_busy")
 	default:
 		return nil, tunFailure("tun_driver")
 	}

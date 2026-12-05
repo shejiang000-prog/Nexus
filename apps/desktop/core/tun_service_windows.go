@@ -49,7 +49,7 @@ func requestTunService(path, mode, nonce string) (*mgr.Service, error) {
 	}
 	s.Close()
 	if errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
-		return nil, tunFailure("tun_conflict")
+		return nil, tunFailure("tun_busy")
 	}
 	return nil, nil
 }

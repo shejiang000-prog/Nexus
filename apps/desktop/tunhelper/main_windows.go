@@ -180,10 +180,14 @@ func serve(parent context.Context, mode string, proc windows.Handle, owner strin
 		switch networkErrorCode(err) {
 		case "tun_admin":
 			code = 1
-		case "tun_busy", "tun_conflict", "tun_network":
+		case "tun_conflict":
 			code = 3
 		case "tun_recovery":
 			code = 4
+		case "tun_network":
+			code = 5
+		case "tun_busy":
+			code = 6
 		}
 		_ = send(code)
 	}
