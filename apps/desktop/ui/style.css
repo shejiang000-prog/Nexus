@@ -388,8 +388,7 @@ dialog .btn.primary { background: var(--signal); color: #fff; border-color: tran
 .check.ok .check-mark::after { content: "✓"; }
 .check.warn .check-mark::after { content: "!"; }
 .check.fail .check-mark::after { content: "×"; font-size: 13px; }
-.check.warn small { color: var(--fair); }
-.check.fail small { color: var(--bad); }
+.check.warn small, .check.fail small { color: #fff; }
 .check .btn { flex: none; align-self: center; }
 .checkup-summary { margin: 12px 4px 0; font-size: 13px; font-weight: 600; }
 .checkup-actions { margin-top: 12px; }

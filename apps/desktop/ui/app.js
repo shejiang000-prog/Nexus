@@ -1053,7 +1053,7 @@ async function runCheckup() {
   summary.hidden = true;
   $("checkup-report").hidden = true;
   setText($("checkup-target"), target.name ? "检查这台电脑和「" + target.name + "」" : "检查这台电脑的网络");
-  const steps = ["本机网络", "系统时间", ...(connectedNow ? [] : ["系统代理"]), ...(target.name ? ["节点 · " + target.name] : []),
+  const steps = ["本机网络", "系统时间", ...(connectedNow ? [] : ["系统代理"]), ...(target.sub ? ["订阅"] : []), ...(target.name ? ["节点 · " + target.name] : []),
     ...(connectedNow ? ["通过 Nexus 打开网页"] : [])];
   showChecks(steps.map(title => ["testing", title, "检查中…"]));
   let rows;
