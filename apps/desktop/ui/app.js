@@ -626,6 +626,56 @@ function updated(id) {
   setTimeout(() => { button.classList.remove("done"); label.textContent = "更新"; }, 2500);
 }
 
+/**
+ * Shows a new catalog. An update can rebuild a subscription's node IDs (new password, new
+ * address); a chosen node, here and in 分软件节点, follows its name to the new entry.
+ */
+function applyCatalog(rows) {
+  const before = catalog;
+  catalog = rows.map(([id,name,refreshable,remaining,expire,nodes]) => ({id,name,refreshable,remaining,expire,nodes}));
+  const follow = (subId, nodeId) => {
+    const sub = catalog.find(row => row.id === subId);
+    if (!sub || sub.nodes.some(node => node[0] === nodeId)) return null;
+    const name = before.find(row => row.id === subId)?.nodes.find(node => node[0] === nodeId)?.[1];
+    const same = sub.nodes.filter(node => node[1] === name);
+    return same.length === 1 ? same[0][0] : null;
+  };
+  const moved = follow(chosenSub, chosenNode);
+  if (moved) { chosenNode = moved; localStorage.setItem("chosenNode", moved); }
+  for (const [key, value] of Object.entries(appNodes)) {
+    const [subId, nodeId] = value.split(":");
+    const next = value && follow(subId, nodeId);
+    if (next) appNodes[key] = subId + ":" + next;
+  }
+  saveAppNodes();
+  for (const id of Object.keys(subUpdated)) if (!catalog.some(sub => sub.id === id)) delete subUpdated[id];
+  loaded = true;
+  showGroups();
+}
+
+// Subscriptions with a link update themselves every hour, quietly, connected or not (the
+// update runs in its own core process). A failure is retried after 15 minutes.
+const SUB_EVERY = 60 * 60e3, SUB_RETRY = 15 * 60e3;
+const subUpdated = (() => { try { return JSON.parse(localStorage.getItem("subUpdated")) || {}; } catch { return {}; } })();
+const subTried = {};
+const saveSubUpdated = () => localStorage.setItem("subUpdated", JSON.stringify(subUpdated));
+async function autoUpdateSubscriptions() {
+  if (!loaded || subBusy || busy || !invoke) return;
+  const now = Date.now();
+  const due = catalog.find(sub => sub.refreshable && now - (subUpdated[sub.id] || 0) >= SUB_EVERY && now - (subTried[sub.id] || 0) >= SUB_RETRY);
+  if (!due) return;
+  subTried[due.id] = now;
+  subBusy = true;
+  try {
+    applyCatalog(await invoke("subscriptions", {action:"update_subscription", id:due.id}));
+    subUpdated[due.id] = Date.now();
+    saveSubUpdated();
+  } catch {}
+  finally { subBusy = false; render(); }
+  autoUpdateSubscriptions();
+}
+setInterval(autoUpdateSubscriptions, 5 * 60e3);
+
 async function manage(action, fields = {}) {
   if (subBusy) return;
   const status = $("sub-feedback");
@@ -637,10 +687,11 @@ async function manage(action, fields = {}) {
   if (refreshButton) refreshButton.querySelector(".refresh-label").textContent = "更新中";
   render();
   try {
-    const rows = await invoke("subscriptions", {action, ...fields});
-    catalog = rows.map(([id,name,refreshable,remaining,expire,nodes]) => ({id,name,refreshable,remaining,expire,nodes}));
-    loaded = true;
-    showGroups();
+    applyCatalog(await invoke("subscriptions", {action, ...fields}));
+    if (action === "update_subscription") subUpdated[fields.id] = Date.now();
+    // A subscription just added counts as fresh.
+    if (action === "import_subscription") for (const sub of catalog) subUpdated[sub.id] ??= Date.now();
+    saveSubUpdated();
     if (action === "import_subscription") {
       $("subscription-url").value = "";
       $("import-form").hidden = true;
@@ -1050,7 +1101,7 @@ placeModePill();
 // Pills are measured after fonts settle so their first position is exact.
 document.fonts?.ready.then(() => { navigate(false); placeModePill(); });
 softwareUpdate(true);
-manage("subscriptions").then(checkImport);
+manage("subscriptions").then(checkImport).then(() => setTimeout(autoUpdateSubscriptions, 20e3));
 if (location.hash === "#servers") openServers(); else loadServers();
 refresh();
 

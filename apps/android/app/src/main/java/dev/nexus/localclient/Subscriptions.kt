@@ -95,7 +95,7 @@ data class Subscription(val id: String, val label: String, val url: String, val 
 }
 
 class Subscriptions(context: Context, private val download: ((String) -> Pair<String,String>)? = null) {
-    internal fun interval(source: Subscription) = if (source.url.isEmpty()) 0 else appearance.getInt("refresh/"+source.id,12)
+    internal fun interval(source: Subscription) = if (source.url.isEmpty()) 0 else appearance.getInt("refresh/"+source.id,1)
     private val prefs = context.getSharedPreferences("subscriptions", Context.MODE_PRIVATE)
     internal val appearance = context.getSharedPreferences("subscription-layout",Context.MODE_PRIVATE)
     private val resolver = context.contentResolver

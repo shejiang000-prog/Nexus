@@ -39,7 +39,7 @@ internal object SubscriptionRefresh {
     }
 
     fun schedule(context: Context) {
-        // Hourly is enough for 6/12/24-hour intervals and retries; app start, resume and VPN
+        // Subscriptions update hourly by default, plus retries; app start, resume and VPN
         // disconnect also enqueue a one-off check. UPDATE replaces the earlier 15-minute period.
         val periodic = PeriodicWorkRequestBuilder<RefreshWorker>(1, TimeUnit.HOURS)
             .setConstraints(network).build()
@@ -60,13 +60,14 @@ internal object SubscriptionRefresh {
         val id = source.id
         val prefs = store.appearance
         synchronized(this) {
-            // Automatic updates leave the connected subscription alone. A manual one may replace it:
-            // the running connection keeps its node, and failover skips nodes from the old version.
-            if (id in running || (!force && id in protectedSources) || source.url.isEmpty()) return false
+            // The connected subscription is updated too, automatically or by hand: the running
+            // connection keeps its node, and failover finds its nodes again by content.
+            if (id in running || source.url.isEmpty()) return false
             if (!force) {
                 val interval = store.interval(source)
                 val failures = prefs.getInt("failures/"+id, 0)
-                val next = if (failures == 0) source.updated + TimeUnit.HOURS.toMillis(interval.toLong())
+                // Ten minutes early, so an hourly worker that runs a little early still updates.
+                val next = if (failures == 0) source.updated + TimeUnit.HOURS.toMillis(interval.toLong()) - TimeUnit.MINUTES.toMillis(10)
                     else prefs.getLong("attempt/"+id, 0) + TimeUnit.MINUTES.toMillis(15L shl (failures-1).coerceIn(0,6))
                 if (interval == 0 || now < next) return false
             }
@@ -75,7 +76,7 @@ internal object SubscriptionRefresh {
             running.add(id)
         }
         try {
-            store.import(source.label, source.url, source, inUse = force)
+            store.import(source.label, source.url, source, inUse = true)
             synchronized(this) {
                 if (runCatching { store.get(id) }.isSuccess)
                     prefs.edit().remove("failures/"+id).remove("error/"+id).remove("attempt/"+id).apply()
@@ -84,7 +85,7 @@ internal object SubscriptionRefresh {
             return true
         } catch (e: Exception) {
             synchronized(this) {
-                if ((!force && id in protectedSources) || runCatching { store.get(id).updated }.getOrNull() != source.updated) return false
+                if (runCatching { store.get(id).updated }.getOrNull() != source.updated) return false
                 val reason = when (e) {
                     is java.net.SocketTimeoutException -> "连接超时"
                     is javax.net.ssl.SSLException -> "安全连接失败"

@@ -130,8 +130,16 @@ class TunnelService : VpnService() {
                 val dns = requireNotNull(intent.getStringExtra("dns"))
                 require(dns.split('.').let { parts -> parts.size == 4 && parts.all { p -> p.toIntOrNull() in 0..255 && p == p.toIntOrNull().toString() } })
                 if (refs!=null) {
-                    for (i in 0 until refs.length()) alternates.addLast(refs.getJSONObject(i))
-                    alternates.addLast(JSONObject().put("source",source.id).put("updated",source.updated).put("index",index))
+                    // Each alternate also remembers its node's content key, so failover still finds it
+                    // after the subscription updates during this connection.
+                    val store = Subscriptions(this)
+                    for (i in 0 until refs.length()) alternates.addLast(refs.getJSONObject(i).also { ref ->
+                        runCatching {
+                            val s = store.get(ref.getString("source"))
+                            if (s.updated == ref.getLong("updated")) ref.put("key", nodeKey(s.id, s.nodes.getJSONObject(ref.getInt("index"))))
+                        }
+                    })
+                    alternates.addLast(JSONObject().put("source",source.id).put("updated",source.updated).put("index",index).put("key",nodeKey(source.id,node)))
                 }
                 Plan(CompatEngine.outbound(node), source.label + " · " + node.getString("name"), dns,
                     if (refs==null) null else nodeKey(source.id,node),nodeKey(source.id,node))
@@ -214,7 +222,13 @@ class TunnelService : VpnService() {
                 val ref=alternates.removeFirst()
                 val next=runCatching {
                     val source=store.get(ref.getString("source"))
-                    require(source.updated==ref.getLong("updated") && source.hasAllowance() && store.appearance.getBoolean("auto/"+source.id,true))
+                    require(source.hasAllowance() && store.appearance.getBoolean("auto/"+source.id,true))
+                    if (source.updated!=ref.getLong("updated")) {
+                        // Updated since: the same node, found again by its content, or none.
+                        val key=ref.optString("key").ifEmpty { error("unknown node") }
+                        ref.put("index",(0 until source.nodes.length()).first { nodeKey(source.id,source.nodes.getJSONObject(it))==key })
+                            .put("updated",source.updated)
+                    }
                     val node=source.nodes.getJSONObject(ref.getInt("index"))
                     Plan(CompatEngine.outbound(node),source.label+" · "+node.getString("name"),plan.dns,nodeKey(source.id,node))
                 }.getOrNull()
