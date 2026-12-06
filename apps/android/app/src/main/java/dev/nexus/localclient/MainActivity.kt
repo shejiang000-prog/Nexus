@@ -150,13 +150,27 @@ class MainActivity : ComponentActivity() {
             v2Nodes=withContext(Dispatchers.IO) { V2Devices.list(this@MainActivity) }
         }
         var pending by rememberSaveable { mutableStateOf<Intent?>(null) }
+        // Android closes its VPN consent dialog without showing it when another app is the
+        // always-on VPN or VPN is not allowed for this user (app clones, second space, work
+        // profile). An answer faster than anyone could tap means the dialog never appeared.
+        var askedAt by remember { mutableStateOf(0L) }
+        var vpnBlocked by remember { mutableStateOf<String?>(null) }
+        fun blockedReason(): String =
+            if((getSystemService(USER_SERVICE) as android.os.UserManager).hasUserRestriction(android.os.UserManager.DISALLOW_CONFIG_VPN))
+                "这台手机不允许当前空间使用 VPN。如果 Nexus 装在应用分身、手机分身或工作空间里，请在主空间安装 Nexus 后再连接。"
+            else "系统没有弹出 VPN 授权窗口，通常是手机上别的 VPN 应用开启了「始终开启的 VPN」。请在 VPN 设置里点开那个应用，关掉「始终开启的 VPN」（和「屏蔽未使用 VPN 的连接」），再回来点连接。"
         val consent=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val request=pending;pending=null
-            if(result.resultCode==RESULT_OK && request!=null) startForegroundService(request) else message="未获得 VPN 授权，可以再次点连接"
+            if(result.resultCode==RESULT_OK && request!=null) startForegroundService(request)
+            else if(askedAt>0 && android.os.SystemClock.elapsedRealtime()-askedAt<1000) vpnBlocked=blockedReason()
+            else message="未获得 VPN 授权，可以再次点连接"
+            askedAt=0
         }
         fun start(request: Intent) {
             val prompt=VpnService.prepare(this)
-            if(prompt==null) startForegroundService(request) else { pending=request;consent.launch(prompt) }
+            if(prompt==null) { startForegroundService(request);return }
+            pending=request;askedAt=android.os.SystemClock.elapsedRealtime()
+            runCatching { consent.launch(prompt) }.onFailure { pending=null;askedAt=0;vpnBlocked=blockedReason() }
         }
         fun switchConnection(request: Intent) {
             if(!tunnel.active) { start(request);return }
@@ -284,6 +298,14 @@ class MainActivity : ComponentActivity() {
                     message="已保存 V2 节点";page="连接"
                 },dismiss={v2Invite=null})
             }
+            vpnBlocked?.let { reason -> AlertDialog(onDismissRequest={vpnBlocked=null},title={Text("没有弹出 VPN 授权")},
+                text={Text(reason)},
+                confirmButton={PrimaryAction({
+                    vpnBlocked=null
+                    runCatching { startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) }
+                        .onFailure { message="请在系统设置 → 网络 → VPN 中关掉其他应用的「始终开启」" }
+                }) {Text("打开 VPN 设置")}},
+                dismissButton={SecondaryAction({vpnBlocked=null}) {Text("知道了")}}) }
             inviteError?.let { reason -> AlertDialog(onDismissRequest={inviteError=null},title={Text("无法导入 V2 邀请")},
                 text={Text(reason)},confirmButton={TextButton({inviteError=null}){Text("知道了")}}) }
             foundSource?.let { link -> AlertDialog(onDismissRequest={foundSource=null},title={Text(if (foundName.isBlank()) "发现订阅链接，添加？" else "添加「$foundName」的订阅？")},
