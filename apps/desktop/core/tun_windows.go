@@ -204,21 +204,27 @@ func (s *packetSession) setupWith(instance *core.Instance, mode string, open fun
 				return "selected"
 			}
 		}
-		if tag := appRouting.owner(src, dst); tag != "" {
-			return tag
-		}
+		var learned learnedRoute
 		if dst.Address.Family().IsIP() {
 			addr, _ := netip.AddrFromSlice(dst.Address.IP())
 			s.mu.Lock()
-			learned, ok := s.learned[addr.Unmap()]
-			if ok && !time.Now().Before(learned.until) {
+			found, ok := s.learned[addr.Unmap()]
+			if ok && !time.Now().Before(found.until) {
 				delete(s.learned, addr.Unmap())
-				ok = false
+			} else if ok {
+				learned = found
 			}
 			s.mu.Unlock()
-			if ok {
-				return learned.tag
-			}
+		}
+		// Same order as the router: a site's own node, a program's node, then domestic direct.
+		if isAppTag(learned.tag) {
+			return learned.tag
+		}
+		if tag := appRouting.owner(src, dst); tag != "" {
+			return tag
+		}
+		if learned.tag != "" {
+			return learned.tag
 		}
 		route, err := r.PickRoute(&routesession.Context{Inbound: &session.Inbound{Tag: "packet-tun"}, Outbound: &session.Outbound{Target: dst}})
 		if err == nil {

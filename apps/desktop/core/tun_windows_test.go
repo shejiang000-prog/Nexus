@@ -132,7 +132,7 @@ func TestDesktopTunPackets(t *testing.T) {
 			}
 			defer inst.Close()
 			manager := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
-			for _, tag := range []string{"selected", "direct", "app-a"} {
+			for _, tag := range []string{"selected", "direct", "app-b"} {
 				old := manager.GetHandler(tag)
 				if err = manager.RemoveHandler(ctx, tag); err != nil {
 					t.Fatal(err)
@@ -270,7 +270,7 @@ func TestDesktopTunPackets(t *testing.T) {
 			if a.Unpack(exchange("198.51.100.9:53", p)) != nil || a.Id != q.Id {
 				t.Fatal("site DNS failed")
 			}
-			if got := string(exchange("8.8.4.4:1001", []byte{4})); got != "app-a" {
+			if got := string(exchange("8.8.4.4:1001", []byte{4})); got != "app-b" {
 				t.Fatalf("site IP went %s", got)
 			}
 			peer.Close()

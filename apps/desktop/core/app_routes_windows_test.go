@@ -22,6 +22,7 @@ const (
 	testSub   = "0123456789abcdef0123456789abcdef"
 	testNode  = "fedcba9876543210fedcba9876543210"
 	otherNode = "00000000000000000000000000000001"
+	thirdNode = "00000000000000000000000000000002"
 )
 
 func testExe(t *testing.T) string {
@@ -32,11 +33,13 @@ func testExe(t *testing.T) string {
 	return filepath.Base(exe)
 }
 
-// testAppRoutes sends this test binary and site.invalid through "app-a".
+// testAppRoutes sends this test binary through "app-a" and site.invalid (and claude.exe) through "app-b".
 func testAppRoutes(t *testing.T) *appRoutes {
 	t.Helper()
 	rules := []appRule{
-		{Apps: []string{testExe(t)}, Domains: []string{"site.invalid"}, SubscriptionID: testSub, NodeID: testNode},
+		// Listed first, but the site rule must still win for the site.
+		{Apps: []string{testExe(t)}, SubscriptionID: testSub, NodeID: thirdNode},
+		{Apps: []string{"claude.exe"}, Domains: []string{"site.invalid"}, SubscriptionID: testSub, NodeID: testNode},
 		// Same node as the connection itself: no outbound, no rule.
 		{Apps: []string{"other.exe"}, SubscriptionID: testSub, NodeID: otherNode},
 	}
@@ -48,7 +51,7 @@ func testAppRoutes(t *testing.T) *appRoutes {
 		built++
 		return &core.OutboundHandlerConfig{Tag: tag, ProxySettings: serial.ToTypedMessage(&freedom.Config{})}, ""
 	})
-	if code != "" || a == nil || built != 1 || len(a.outbounds) != 1 || a.outbounds[0].Tag != "app-a" {
+	if code != "" || a == nil || built != 2 || len(a.outbounds) != 2 {
 		t.Fatalf("built %d outbounds, code %q", built, code)
 	}
 	if _, ok := a.apps["other"]; ok {
@@ -132,8 +135,9 @@ func TestTunAppRouting(t *testing.T) {
 			src          *xnet.Destination
 			target, want string
 		}{
-			{nil, "tcp:site.invalid:443", "app-a"},
-			{nil, "tcp:api.site.invalid:443", "app-a"},
+			{nil, "tcp:site.invalid:443", "app-b"},
+			{nil, "tcp:api.site.invalid:443", "app-b"},
+			{&mine, "tcp:api.site.invalid:443", "app-b"}, // the site rule wins over the program rule
 			{nil, "tcp:notsite.invalid:443", "selected"},
 			{nil, "tcp:www.baidu.com:443", domestic},
 			{&mine, "tcp:www.cloudflare.com:443", "app-a"},

@@ -126,6 +126,7 @@ func buildAppRoutes(rules []appRule, mainSub, mainNode string, outbound func(sub
 	}
 	a := &appRoutes{apps: map[string]string{}, flows: map[string]flowOwner{}, names: map[uint32]flowOwner{}}
 	tags := map[string]string{}
+	var programs []*router.RoutingRule
 	for _, r := range rules {
 		if r.SubscriptionID == mainSub && r.NodeID == mainNode {
 			continue
@@ -153,7 +154,7 @@ func buildAppRoutes(rules []appRule, mainSub, mainNode string, outbound func(sub
 				first, size := utf8.DecodeRuneInString(lower)
 				names = append(names, name, lower, string(unicode.ToUpper(first))+lower[size:], strings.ToUpper(lower))
 			}
-			a.rules = append(a.rules, &router.RoutingRule{TargetTag: target, Process: names})
+			programs = append(programs, &router.RoutingRule{TargetTag: target, Process: names})
 		}
 		if len(r.Domains) > 0 {
 			rule := &router.RoutingRule{TargetTag: target}
@@ -163,6 +164,8 @@ func buildAppRoutes(rules []appRule, mainSub, mainNode string, outbound func(sub
 			a.rules = append(a.rules, rule)
 		}
 	}
+	// A site rule wins over a program rule: claude.ai keeps Claude's node in every program.
+	a.rules = append(a.rules, programs...)
 	if len(a.outbounds) == 0 {
 		return nil, ""
 	}
