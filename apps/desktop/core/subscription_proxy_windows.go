@@ -53,14 +53,14 @@ func subscriptionEndpoint(out *core.OutboundHandlerConfig) (xnet.Destination, er
 	return xnet.TCPDestination(endpoint.Address.AsAddress(), xnet.Port(endpoint.Port)), nil
 }
 
-func buildSubscriptionOutbound(n subscriptions.Node, config *conf.OutboundDetourConfig) (*core.OutboundHandlerConfig, error) {
+func buildSubscriptionOutbound(n subscriptions.Node, config *conf.OutboundDetourConfig, tag string) (*core.OutboundHandlerConfig, error) {
 	if err := subscriptions.ValidateOutbound(n.Outbound); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(n.Outbound, config); err != nil {
 		return nil, err
 	}
-	config.Tag = "selected"
+	config.Tag = tag
 	return config.Build()
 }
 
@@ -71,7 +71,7 @@ func runSubscription(sourceID, nodeID, mode string, packets *packetSession) stri
 		return subscriptionError(err)
 	}
 	var config conf.OutboundDetourConfig
-	out, err := buildSubscriptionOutbound(n, &config)
+	out, err := buildSubscriptionOutbound(n, &config, "selected")
 	if err != nil {
 		return "subscription_format"
 	}

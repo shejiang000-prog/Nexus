@@ -286,21 +286,22 @@ func command() (result string) {
 	input := bufio.NewReader(io.LimitReader(os.Stdin, maxCommand+1))
 	line, err := input.ReadBytes('\n')
 	var req struct {
-		Action         string  `json:"action"`
-		Expected       string  `json:"expected"`
-		Invite         *string `json:"invite"`
-		Mode           string  `json:"mode"`
-		Tun            bool    `json:"tun"`
-		TrafficStats   bool    `json:"trafficStats"`
-		Lan            bool    `json:"lan"`
-		ProxyPort      int     `json:"proxyPort"`
-		URL            string  `json:"url"`
-		ID             string  `json:"id"`
-		Source         string  `json:"source"`
-		SubscriptionID string  `json:"subscriptionId"`
-		V2             *bool   `json:"v2"`
-		NodeID         string  `json:"nodeId"`
-		HTTPPort       int     `json:"httpPort"`
+		Action         string    `json:"action"`
+		Expected       string    `json:"expected"`
+		Invite         *string   `json:"invite"`
+		Mode           string    `json:"mode"`
+		Tun            bool      `json:"tun"`
+		TrafficStats   bool      `json:"trafficStats"`
+		Lan            bool      `json:"lan"`
+		ProxyPort      int       `json:"proxyPort"`
+		URL            string    `json:"url"`
+		ID             string    `json:"id"`
+		Source         string    `json:"source"`
+		SubscriptionID string    `json:"subscriptionId"`
+		V2             *bool     `json:"v2"`
+		NodeID         string    `json:"nodeId"`
+		HTTPPort       int       `json:"httpPort"`
+		Rules          []appRule `json:"rules"`
 	}
 	if err != nil || len(line) > maxCommand || json.Unmarshal(line, &req) != nil {
 		return "invalid_request"
@@ -352,8 +353,12 @@ func command() (result string) {
 		if req.Mode == "" {
 			req.Mode = "global"
 		} // PC-M0 pipe compatibility.
-		if req.Mode != "split" && req.Mode != "global" {
+		if req.Mode != "split" && req.Mode != "global" || !validAppRules(req.Rules) {
 			return "invalid_request"
+		}
+		var code string
+		if appRouting, code = newAppRoutes(req.Rules, req.SubscriptionID, req.NodeID); code != "" {
+			return code
 		}
 	default:
 		return "invalid_request"

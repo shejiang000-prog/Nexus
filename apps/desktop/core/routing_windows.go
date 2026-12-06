@@ -117,6 +117,10 @@ func proxyConfig(socksPort, httpPort int, mode string) (*core.Config, error) {
 			{Tag: "direct", ProxySettings: serial.ToTypedMessage(&freedom.Config{})},
 		},
 	}
+	if appRouting != nil {
+		appRouting.apply(cfg, r)
+		cfg.App[4] = serial.ToTypedMessage(r)
+	}
 	return cfg, nil
 }
 

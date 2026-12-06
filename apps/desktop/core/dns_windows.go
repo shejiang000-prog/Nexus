@@ -146,6 +146,7 @@ func (h *splitDNS) exchange(ctx context.Context, dest xnet.Destination, query []
 	defer cancel()
 	r := h.instance.GetFeature(routing.RouterType()).(routing.Router)
 	var domestic bool
+	exit := "selected"
 	if name := queryName(query); name != "" {
 		// Reuse the same compiled domain matcher as HTTP and SOCKS. Port 80
 		// avoids the port 53 intercept; AsIs never resolves an unmatched name.
@@ -155,18 +156,27 @@ func (h *splitDNS) exchange(ctx context.Context, dest xnet.Destination, query []
 		}
 		route, err := r.PickRoute(&routesession.Context{Inbound: in, Outbound: &session.Outbound{Target: xnet.TCPDestination(xnet.DomainAddress(name), 80)}})
 		domestic = err == nil && route.GetOutboundTag() == "direct"
+		// A site with its own node is resolved through that node, and in TUN mode its
+		// addresses are remembered so the packets follow.
+		if err == nil && isAppTag(route.GetOutboundTag()) {
+			exit = route.GetOutboundTag()
+		}
 	}
 	var conn net.Conn
 	var err error
+	learnAs := exit
 	if domestic {
-		if h.learn {
-			epoch := h.packet.epoch()
-			defer func() {
-				if result == nil {
-					h.packet.remember(epoch, query, reply)
-				}
-			}()
-		}
+		learnAs = "direct"
+	}
+	if h.packet != nil && (domestic && h.learn || isAppTag(learnAs)) {
+		epoch := h.packet.epoch()
+		defer func() {
+			if result == nil {
+				h.packet.remember(epoch, query, reply, learnAs)
+			}
+		}()
+	}
+	if domestic {
 		conn, err = h.physical(ctx, dest.Network.SystemString())
 	} else {
 		// A remote exit cannot use a physical LAN resolver. Preserve an
@@ -185,7 +195,7 @@ func (h *splitDNS) exchange(ctx context.Context, dest xnet.Destination, query []
 		ctx = session.ContextWithOutbounds(ctx, nil)
 		// The application-facing DNS link already accounts for these bytes.
 		ctx = session.ContextWithInbound(ctx, nil)
-		conn, err = core.Dial(session.SetForcedOutboundTagToContext(ctx, "selected"), h.instance, dest)
+		conn, err = core.Dial(session.SetForcedOutboundTagToContext(ctx, exit), h.instance, dest)
 	}
 	if err != nil {
 		return nil, err

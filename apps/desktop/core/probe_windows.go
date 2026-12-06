@@ -133,7 +133,7 @@ func probeRegisteredV2(ctx context.Context, dir string) error {
 
 func probeSubscription(ctx context.Context, node subscriptions.Node) error {
 	var config conf.OutboundDetourConfig
-	out, err := buildSubscriptionOutbound(node, &config)
+	out, err := buildSubscriptionOutbound(node, &config, "selected")
 	if err != nil {
 		return err
 	}

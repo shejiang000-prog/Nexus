@@ -86,6 +86,7 @@ fn error_label(line: &str) -> &'static str {
         "error:local_port" => "local_port",
         "error:no_identity" => "no_identity",
         "error:routing" => "routing",
+        "error:app_node" => "app_node",
         "error:subscription_changed" => "subscription_changed",
         "error:subscription_download" => "subscription_download",
         "error:subscription_format" => "subscription_format",
@@ -196,6 +197,33 @@ fn monitor(mut child: Child) {
     STOPPED.notify_all();
 }
 
+/// Programs and sites that use a node of their own, re-serialized with only the known fields.
+/// nexus-core checks every name and ID again.
+fn app_rules(value: Option<&serde_json::Value>) -> Option<String> {
+    use serde_json::{json, Value};
+    const NONE: &Vec<Value> = &Vec::new();
+    let strings = |v: Option<&Value>, max: usize| -> Option<Vec<String>> {
+        let list = v.map_or(Some(NONE), Value::as_array)?;
+        (list.len() <= max).then_some(())?;
+        list.iter().map(|s| s.as_str().filter(|s| s.len() <= 253).map(str::to_owned)).collect()
+    };
+    let rules = value.map_or(Some(NONE), Value::as_array)?;
+    if rules.len() > 16 {
+        return None;
+    }
+    let mut clean = Vec::new();
+    for rule in rules {
+        let id = |key: &str| rule.get(key)?.as_str().filter(|id| subscriptions::valid_id(id));
+        clean.push(json!({
+            "apps": strings(rule.get("apps"), 16)?,
+            "domains": strings(rule.get("domains"), 64)?,
+            "subscriptionId": id("subscriptionId")?,
+            "nodeId": id("nodeId")?,
+        }));
+    }
+    serde_json::to_string(&clean).ok()
+}
+
 #[tauri::command(async)]
 fn start_core(request: Request<'_>) -> Result<(), &'static str> {
     let _guard = updates::REQUESTS.try_read().map_err(|_| "update_busy")?;
@@ -215,6 +243,7 @@ fn start_core(request: Request<'_>) -> Result<(), &'static str> {
         Some("global") => "global",
         _ => return Err("routing"),
     };
+    let rules = app_rules(body.get("rules")).ok_or("generic")?;
     let line = match body.get("source").and_then(|v| v.as_str()).unwrap_or("v2") {
         "v2" => {
             let invite = body
@@ -224,7 +253,7 @@ fn start_core(request: Request<'_>) -> Result<(), &'static str> {
                         .is_some_and(|s| s.len() <= 16384 && !s.contains(['\r', '\n']))
                 })
                 .ok_or("invite_invalid")?;
-            format!(r#"{{"invite":{invite},"mode":"{mode}","tun":{tun},"lan":{lan},"trafficStats":true}}"#)
+            format!(r#"{{"invite":{invite},"mode":"{mode}","tun":{tun},"lan":{lan},"trafficStats":true,"rules":{rules}}}"#)
         }
         "subscription" => {
             let id = body
@@ -238,7 +267,7 @@ fn start_core(request: Request<'_>) -> Result<(), &'static str> {
                 .filter(|id| subscriptions::valid_id(id))
                 .ok_or("subscription_changed")?;
             format!(
-                r#"{{"action":"start","source":"subscription","subscriptionId":"{id}","nodeId":"{node}","mode":"{mode}","tun":{tun},"lan":{lan},"trafficStats":true}}"#
+                r#"{{"action":"start","source":"subscription","subscriptionId":"{id}","nodeId":"{node}","mode":"{mode}","tun":{tun},"lan":{lan},"trafficStats":true,"rules":{rules}}}"#
             )
         }
         _ => return Err("subscription_changed"),
@@ -639,4 +668,28 @@ fn main() {
                 let _ = stop_and_wait();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn app_rules_keep_only_known_fields() {
+        let id = "0123456789abcdef0123456789abcdef";
+        assert_eq!(super::app_rules(None).as_deref(), Some("[]"));
+        let rules = json!([{"apps": ["Claude.exe"], "subscriptionId": id, "nodeId": id, "extra": 1}]);
+        assert_eq!(
+            super::app_rules(Some(&rules)).unwrap(),
+            format!(r#"[{{"apps":["Claude.exe"],"domains":[],"nodeId":"{id}","subscriptionId":"{id}"}}]"#)
+        );
+        for bad in [
+            json!({}),
+            json!([{"apps": ["a"], "subscriptionId": "x", "nodeId": id}]),
+            json!([{"apps": [1], "subscriptionId": id, "nodeId": id}]),
+            json!([{"apps": "a", "subscriptionId": id, "nodeId": id}]),
+        ] {
+            assert!(super::app_rules(Some(&bad)).is_none(), "{bad}");
+        }
+    }
 }

@@ -4,7 +4,7 @@
  	config          *Config
  	stack           Stack
  	tun             Tun
-+	packetRoute     func(net.Destination) string
++	packetRoute     func(net.Destination, net.Destination) string
  	policyManager   policy.Manager
  	dispatcher      routing.Dispatcher
  	tag             string
@@ -13,7 +13,7 @@
  }
  
 +// UsePacketDevice attaches the ordinary process to an already-authorized packet session.
-+func (t *Handler) UsePacketDevice(device Tun, route func(net.Destination) string) {
++func (t *Handler) UsePacketDevice(device Tun, route func(net.Destination, net.Destination) string) {
 +	t.tun, t.packetRoute = device, route
 +}
 +
@@ -45,7 +45,7 @@
 +		if u, ok := conn.(*udpConn); ok {
 +			tag = u.tag
 +		} else {
-+			tag = t.packetRoute(destination)
++			tag = t.packetRoute(source, destination)
 +		}
 +		ctx = session.SetForcedOutboundTagToContext(ctx, tag)
 +	}
@@ -58,7 +58,7 @@
  
  // StackOptions for the stack implementation
  type StackOptions struct {
-+	UDPRoute    func(net.Destination) string
++	UDPRoute    func(net.Destination, net.Destination) string
  	Tun         Tun
  	MTU         uint32
  	IdleTimeout time.Duration
@@ -86,7 +86,7 @@
  	sync.RWMutex
  
 -	udpConns map[net.Destination]*udpConn
-+	route    func(net.Destination) string
++	route    func(net.Destination, net.Destination) string
 +	udpConns map[udpRouteKey]*udpConn
  
  	handleConnection func(conn net.Conn, dest net.Destination)
@@ -106,7 +106,7 @@
  	data.UDP = &dst
 +	key := udpRouteKey{src: src}
 +	if u.route != nil {
-+		key.tag = u.route(dst)
++		key.tag = u.route(src, dst)
 +	}
  
  	u.RLock()

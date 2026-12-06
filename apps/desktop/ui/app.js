@@ -45,6 +45,7 @@ const messages = {
   no_identity: "还没有私人节点，先粘贴一条邀请链接。",
   missing: "程序文件不完整，请重新安装 Nexus。",
   routing: "分流规则加载失败，请重新安装 Nexus。",
+  app_node: "「分软件节点」里选的节点已经不在订阅里了，去设置里重新选一个。",
   busy: "先断开连接，再退出私人节点。",
   identity_changed: "节点信息刚变过，请再确认一次。",
   identity_busy: "还有连接在用这个节点，先断开再退出。",
@@ -209,6 +210,7 @@ function render() {
   $("remove").hidden = !identity;
   $("remove").disabled = active || busy;
   nodeControls();
+  appControls();
 }
 
 // Live traffic: the core reports cumulative bytes; the page derives rates.
@@ -361,7 +363,9 @@ $("connection-form").addEventListener("submit", event => {
       const selection = source === "subscription"
         ? {source:"subscription", subscriptionId:chosenSub, nodeId:chosenNode}
         : {source:"v2", invite:invite.value.trim()};
-      await invoke("start_core", {...selection, mode:mode.value, proxy:proxy.checked, tun:tun.checked, lan:lan.checked});
+      const rules = appRules();
+      await invoke("start_core", {...selection, mode:mode.value, proxy:proxy.checked, tun:tun.checked, lan:lan.checked, rules});
+      appRulesInUse = JSON.stringify(rules);
       if (selection.source === "v2") invite.value = "";
     }
   });
@@ -532,7 +536,85 @@ function showGroups() {
   $("sub-groups").replaceChildren(...groups);
   for (const id of [...openSubs]) if (!catalog.some(sub => sub.id === id)) openSubs.delete(id);
   nodeControls();
+  showApps();
 }
+
+// Per-app nodes: a program (and, for the presets, its websites) leaves through its own
+// subscription node. Saved as {"claude": "sub:node", "app:Telegram.exe": "", ...}.
+const appPresets = [
+  {id:"claude", name:"Claude", hint:"含 Claude Code 和网页版", apps:["claude.exe"],
+    domains:["anthropic.com", "claude.ai", "claude.com", "clau.de", "claudeusercontent.com"]},
+  {id:"openai", name:"ChatGPT / Codex", hint:"含命令行和网页版", apps:["ChatGPT.exe", "codex.exe"],
+    domains:["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com"]},
+  {id:"gemini", name:"Gemini", hint:"网页版和 API", apps:[],
+    domains:["gemini.google.com", "aistudio.google.com", "generativelanguage.googleapis.com"]},
+];
+const appNodes = (() => { try { return JSON.parse(localStorage.getItem("appNodes")) || {}; } catch { return {}; } })();
+let appRulesInUse = null;
+const saveAppNodes = () => localStorage.setItem("appNodes", JSON.stringify(appNodes));
+function assignedNode(key) {
+  const [subId, nodeId] = (appNodes[key] || "").split(":");
+  const sub = catalog.find(row => row.id === subId);
+  const node = sub?.nodes.find(item => item[0] === nodeId);
+  return node ? {subId, nodeId, name:node[1]} : null;
+}
+function appEntries() {
+  const custom = Object.keys(appNodes).filter(key => key.startsWith("app:"))
+    .map(key => ({id:key, name:key.slice(4).replace(/\.exe$/i, ""), hint:key.slice(4), apps:[key.slice(4)], domains:[], custom:true}));
+  return [...appPresets, ...custom];
+}
+function appRules() {
+  return appEntries().flatMap(entry => {
+    const node = assignedNode(entry.id);
+    return node ? [{apps:entry.apps, domains:entry.domains, subscriptionId:node.subId, nodeId:node.nodeId}] : [];
+  });
+}
+function showApps() {
+  const template = $("app-template").content.firstElementChild;
+  const rows = appEntries().map(entry => {
+    const row = template.cloneNode(true);
+    const node = assignedNode(entry.id);
+    row.querySelector("b").textContent = entry.name;
+    const lost = appNodes[entry.id] && !node && loaded;
+    row.querySelector("small").textContent = lost ? "选的节点已不在订阅里" : entry.hint;
+    row.querySelector("small").classList.toggle("warn", !!lost);
+    const select = row.querySelector("select");
+    select.setAttribute("aria-label", entry.name + " 走哪个节点");
+    select.append(new Option("跟首页一样", ""));
+    for (const sub of catalog) {
+      if (!sub.nodes.length) continue;
+      const group = document.createElement("optgroup");
+      group.label = sub.name;
+      for (const [id, name] of sub.nodes) group.append(new Option(name, sub.id + ":" + id));
+      select.append(group);
+    }
+    select.value = node ? node.subId + ":" + node.nodeId : "";
+    select.addEventListener("change", () => { appNodes[entry.id] = select.value; saveAppNodes(); appControls(); });
+    const remove = row.querySelector(".delete");
+    remove.hidden = !entry.custom;
+    remove.addEventListener("click", () => { delete appNodes[entry.id]; saveAppNodes(); showApps(); });
+    return row;
+  });
+  $("app-list").replaceChildren(...rows);
+  appControls();
+}
+function appControls() {
+  const named = appEntries().filter(entry => assignedNode(entry.id)).map(entry => entry.name);
+  setText($("apps-summary"), named.length ? named.join("、") + " 走指定的节点" : "给 Claude、Codex 等单独选节点");
+  const changed = appRulesInUse !== null && connected(snapshot[0]) && JSON.stringify(appRules()) !== appRulesInUse;
+  setText($("apps-hint"), loaded && !catalog.some(sub => sub.nodes.length) ? "先在「订阅」里添加机场订阅，才能给软件选节点。"
+    : changed ? "断开再连一次就生效" : "");
+}
+$("add-app").addEventListener("click", () => $("app-file").click());
+$("app-file").addEventListener("change", () => {
+  const name = $("app-file").files[0]?.name || "";
+  $("app-file").value = "";
+  if (!/^[^\\/:*?"<>|]{1,60}\.exe$/i.test(name) || name.toLowerCase() === "nexus.exe") return;
+  const key = "app:" + name;
+  if (!(key in appNodes)) { appNodes[key] = ""; saveAppNodes(); }
+  showApps();
+  [...$("app-list").children].at(appEntries().findIndex(entry => entry.id === key))?.querySelector("select").focus();
+});
 
 /** Says "已更新" for a moment on the card that was just updated (the cards were rebuilt). */
 function updated(id) {

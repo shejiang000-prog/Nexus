@@ -115,7 +115,9 @@ func TestDesktopTunPackets(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
-			s := &packetSession{mode: "test", learned: make(map[netip.Addr]time.Time)}
+			s := &packetSession{mode: "test", learned: make(map[netip.Addr]learnedRoute)}
+			appRouting = testAppRoutes(t)
+			defer func() { appRouting = nil }()
 			cfg, err := proxyConfig(21808, 21809, mode)
 			if err != nil {
 				t.Fatal(err)
@@ -130,7 +132,7 @@ func TestDesktopTunPackets(t *testing.T) {
 			}
 			defer inst.Close()
 			manager := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
-			for _, tag := range []string{"selected", "direct"} {
+			for _, tag := range []string{"selected", "direct", "app-a"} {
 				old := manager.GetHandler(tag)
 				if err = manager.RemoveHandler(ctx, tag); err != nil {
 					t.Fatal(err)
@@ -261,6 +263,15 @@ func TestDesktopTunPackets(t *testing.T) {
 			}
 			if got := string(exchange("8.8.4.4:1001", []byte{3})); got != want {
 				t.Fatalf("learned IP went %s want %s", got, want)
+			}
+			// A site with its own node is resolved through it, and its addresses follow.
+			q.SetQuestion("www.site.invalid.", dns.TypeA)
+			p, _ = q.Pack()
+			if a.Unpack(exchange("198.51.100.9:53", p)) != nil || a.Id != q.Id {
+				t.Fatal("site DNS failed")
+			}
+			if got := string(exchange("8.8.4.4:1001", []byte{4})); got != "app-a" {
+				t.Fatalf("site IP went %s", got)
 			}
 			peer.Close()
 			select {

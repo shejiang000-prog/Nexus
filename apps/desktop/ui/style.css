@@ -393,3 +393,9 @@ dialog .btn.primary { background: var(--signal); color: #fff; border-color: tran
 .checkup-summary { margin: 12px 4px 0; font-size: 13px; font-weight: 600; }
 .checkup-actions { margin-top: 12px; }
 #feedback-check { display: block; margin: -4px 0 8px; color: #fff; font-size: 12px; text-align: center; text-decoration: underline; text-underline-offset: 3px; }
+/* 分软件节点 */
+.app-rule { gap: 8px; padding-right: 8px; }
+.app-rule small.warn { color: var(--fair); }
+.app-rule select { flex: none; width: 150px; height: 30px; padding: 0 6px; border: 1px solid var(--glass-line); border-radius: 9px; background: rgba(255,255,255,.16); color: #fff; font: inherit; font-size: 12px; cursor: pointer; }
+.app-rule select:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+.app-rule select option, .app-rule select optgroup { color: #10204a; background: #fff; }

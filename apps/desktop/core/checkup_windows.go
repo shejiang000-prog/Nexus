@@ -103,7 +103,7 @@ func checkThrough(ctx context.Context, port int, r *checkupResult) {
 // usesQUIC matches the transports probeSubscription dials over UDP.
 func usesQUIC(node subscriptions.Node) bool {
 	var config conf.OutboundDetourConfig
-	out, err := buildSubscriptionOutbound(node, &config)
+	out, err := buildSubscriptionOutbound(node, &config, "selected")
 	if err != nil {
 		return false
 	}
@@ -122,7 +122,7 @@ func usesQUIC(node subscriptions.Node) bool {
 
 func nodeDestination(node subscriptions.Node) (xnet.Destination, error) {
 	var config conf.OutboundDetourConfig
-	out, err := buildSubscriptionOutbound(node, &config)
+	out, err := buildSubscriptionOutbound(node, &config, "selected")
 	if err != nil {
 		return xnet.Destination{}, err
 	}

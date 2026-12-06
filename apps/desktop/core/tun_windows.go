@@ -112,7 +112,13 @@ type packetSession struct {
 	sockets    map[net.Conn]syscall.RawConn
 	lastSweep  time.Time
 	generation uint64
-	learned    map[netip.Addr]time.Time
+	// Addresses learned from DNS answers and the outbound they take until they expire.
+	learned map[netip.Addr]learnedRoute
+}
+
+type learnedRoute struct {
+	until time.Time
+	tag   string
 }
 
 func newPacketSession(mode string) (*packetSession, error) {
@@ -122,7 +128,7 @@ func newPacketSession(mode string) (*packetSession, error) {
 	if err := protectTunEgress(); err != nil {
 		return nil, err
 	}
-	s := &packetSession{mode: mode, paths: currentPhysicalRoutes(), learned: make(map[netip.Addr]time.Time), sockets: make(map[net.Conn]syscall.RawConn)}
+	s := &packetSession{mode: mode, paths: currentPhysicalRoutes(), learned: make(map[netip.Addr]learnedRoute), sockets: make(map[net.Conn]syscall.RawConn)}
 	internet.DesktopDialStarted = s.trackDial
 	return s, nil
 }
@@ -188,7 +194,7 @@ func (s *packetSession) setupWith(instance *core.Instance, mode string, open fun
 		return err
 	}
 	s.device = &packetDevice{pipe: pipe, done: make(chan struct{})}
-	h.UsePacketDevice(s.device, func(dst xnet.Destination) string {
+	h.UsePacketDevice(s.device, func(src, dst xnet.Destination) string {
 		if dst.Port == 53 {
 			return "tun-dns"
 		}
@@ -198,17 +204,20 @@ func (s *packetSession) setupWith(instance *core.Instance, mode string, open fun
 				return "selected"
 			}
 		}
-		if mode == "split" && dst.Address.Family().IsIP() {
+		if tag := appRouting.owner(src, dst); tag != "" {
+			return tag
+		}
+		if dst.Address.Family().IsIP() {
 			addr, _ := netip.AddrFromSlice(dst.Address.IP())
 			s.mu.Lock()
-			deadline, ok := s.learned[addr.Unmap()]
-			if ok && !time.Now().Before(deadline) {
+			learned, ok := s.learned[addr.Unmap()]
+			if ok && !time.Now().Before(learned.until) {
 				delete(s.learned, addr.Unmap())
 				ok = false
 			}
 			s.mu.Unlock()
 			if ok {
-				return "direct"
+				return learned.tag
 			}
 		}
 		route, err := r.PickRoute(&routesession.Context{Inbound: &session.Inbound{Tag: "packet-tun"}, Outbound: &session.Outbound{Target: dst}})
@@ -295,7 +304,7 @@ func (s *packetSession) epoch() uint64 {
 
 // Learn only A/AAAA in the answer section for this exact question or its
 // CNAME chain. Never retain an address longer than its shortest chain TTL.
-func (s *packetSession) remember(epoch uint64, query, answer []byte) {
+func (s *packetSession) remember(epoch uint64, query, answer []byte, tag string) {
 	var q, a dns.Msg
 	if q.Unpack(query) != nil || a.Unpack(answer) != nil || !a.Response || a.Truncated || a.Opcode != dns.OpcodeQuery || a.Rcode != dns.RcodeSuccess ||
 		q.Id != a.Id || len(q.Question) != 1 || len(a.Question) != 1 {
@@ -355,9 +364,9 @@ func (s *packetSession) remember(epoch uint64, query, answer []byte) {
 			continue
 		}
 		if len(s.learned) >= 8192 {
-			// Drop stale entries as a batch. A full cache cannot widen direct routing.
-			for ip, end := range s.learned {
-				if !now.Before(end) {
+			// Drop stale entries as a batch. A full cache cannot widen routing.
+			for ip, entry := range s.learned {
+				if !now.Before(entry.until) {
 					delete(s.learned, ip)
 				}
 			}
@@ -365,6 +374,6 @@ func (s *packetSession) remember(epoch uint64, query, answer []byte) {
 				continue
 			}
 		}
-		s.learned[addr] = now.Add(time.Duration(life) * time.Second)
+		s.learned[addr] = learnedRoute{now.Add(time.Duration(life) * time.Second), tag}
 	}
 }
