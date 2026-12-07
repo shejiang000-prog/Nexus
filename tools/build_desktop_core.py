@@ -103,7 +103,7 @@ if __name__ == "__main__":
         patched = work / "patched"
         prepare(patched, android=True)
         patch(patched / "xray", "xray-desktop-socks-udp", "xray-desktop-packet-tun", "xray-desktop-dns-guard",
-              "xray-desktop-traffic", "xray-desktop-reality-probe")
+              "xray-desktop-traffic", "xray-desktop-reality-probe", "xray-desktop-http-https")
         lib = stage_client(work, args.source, patched)
         portable_modules(lib)
         # Staged Go sources can come from a CRLF Windows working copy.
