@@ -32,6 +32,8 @@ struct Core {
     traffic: [u64; 2],
     /// Where other devices reach the shared port: "" when not shared, "unavailable" when the port was taken.
     lan: String,
+    /// The core also serves v2rayN's port, so the proxy variables can name it.
+    legacy: bool,
 }
 
 static CORE: Mutex<Core> = Mutex::new(Core {
@@ -45,6 +47,7 @@ static CORE: Mutex<Core> = Mutex::new(Core {
     notice: "",
     traffic: [0, 0],
     lan: String::new(),
+    legacy: false,
 });
 static STOPPED: Condvar = Condvar::new();
 
@@ -112,6 +115,12 @@ fn ready(line: &str) -> Option<(&'static str, u16, u16)> {
         .then_some((lane, socks, http))
 }
 
+/// Port for HTTP_PROXY/HTTPS_PROXY. Programs keep the value they started with; v2rayN's
+/// port still answers after a switch to v2rayN, and Nexus serves it again when it returns.
+fn env_port(core: &Core, http: u16) -> u16 {
+    if core.legacy { 10808 } else { http }
+}
+
 fn restore(core: &mut Core) {
     if let Err(code) = system_proxy::restore() {
         core.notice = code;
@@ -144,6 +153,10 @@ fn monitor(mut child: Child) {
                 continue;
             }
         }
+        if line == "legacy:10808" {
+            CORE.lock().unwrap().legacy = true;
+            continue;
+        }
         if line == "connecting" {
             let mut core = CORE.lock().unwrap();
             if core.input.is_some() && core.status != "stopping" {
@@ -166,7 +179,7 @@ fn monitor(mut child: Child) {
             core.notice = "";
         }
         if core.http == 0 && core.proxy {
-            if let Err(code) = system_proxy::enable(http) {
+            if let Err(code) = system_proxy::enable(http, env_port(&core, http)) {
                 core.notice = code;
                 core.proxy = false;
             }
@@ -194,6 +207,7 @@ fn monitor(mut child: Child) {
     core.http = 0;
     core.socks = 0;
     core.lan.clear();
+    core.legacy = false;
     STOPPED.notify_all();
 }
 
@@ -378,7 +392,7 @@ fn set_proxy(enabled: bool) -> Result<(), &'static str> {
     let changed = if !enabled {
         system_proxy::restore()
     } else if core.http != 0 && core.input.is_some() {
-        system_proxy::enable(core.http)
+        system_proxy::enable(core.http, env_port(&core, core.http))
     } else {
         Ok(())
     };

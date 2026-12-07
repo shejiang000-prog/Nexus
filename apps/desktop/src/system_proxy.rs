@@ -326,7 +326,7 @@ fn lock(dir: &Path) -> Result<File> {
         })
 }
 
-pub fn enable(port: u16) -> Result<()> {
+pub fn enable(port: u16, env_port: u16) -> Result<()> {
     let mut owner = OWNER.lock().map_err(|_| ERROR)?;
     let dir = directory()?;
     if owner.is_some() {
@@ -346,7 +346,7 @@ pub fn enable(port: u16) -> Result<()> {
     }
     *owner = Some(file);
     // Best effort: browsers already work through WinINet.
-    let _ = super::proxy_env::set(&dir, port);
+    let _ = super::proxy_env::set(&dir, env_port);
     Ok(())
 }
 

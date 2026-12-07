@@ -159,13 +159,14 @@ func listenProxy(mode string, packets *packetSession, start func(*core.Config) e
 			return 0, 0, errConfig
 		}
 		// Only on the first try: a retry after a bind race goes without it.
-		lanPort := 0
+		lanPort, legacy := 0, false
 		if attempt == 0 {
 			if lanShare && portFree(legacyPort, true) {
-				lanPort = legacyPort
+				lanPort, legacy = legacyPort, true
 				cfg.Inbound = append(cfg.Inbound, socksInbound("legacy", legacyPort, true))
 			} else {
 				if portFree(legacyPort, false) {
+					legacy = true
 					cfg.Inbound = append(cfg.Inbound, socksInbound("legacy", legacyPort, false))
 				}
 				if lanShare && portFree(lanFallbackPort, true) {
@@ -184,6 +185,11 @@ func listenProxy(mode string, packets *packetSession, start func(*core.Config) e
 		}
 		err = start(cfg)
 		if err == nil {
+			if legacy {
+				// Reported before ready: command-line proxy variables then name this port, which
+				// v2rayN also serves, so programs started now keep working after a switch back.
+				fmt.Printf("legacy:%d\n", legacyPort)
+			}
 			return s, h, nil
 		}
 		if !errors.Is(err, windows.WSAEADDRINUSE) && !errors.Is(err, windows.WSAEACCES) {
