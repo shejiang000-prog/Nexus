@@ -47,6 +47,7 @@ const messages = {
   routing: "分流规则加载失败，请重新安装 Nexus。",
   app_node: "「分软件节点」里选的节点已经不在订阅里了，去设置里重新选一个。",
   busy: "先断开连接，再退出私人节点。",
+  switch_slow: "旧连接没能及时断开，过几秒再点一次节点。",
   identity_changed: "节点信息刚变过，请再确认一次。",
   identity_busy: "还有连接在用这个节点，先断开再退出。",
   "proxy-busy": "另一个 Nexus 窗口正在管系统代理。",
@@ -359,17 +360,32 @@ $("connection-form").addEventListener("submit", event => {
   if (toggle.disabled) return;
   act(async () => {
     if (running(snapshot[0])) await invoke("stop_core");
-    else {
-      const selection = source === "subscription"
-        ? {source:"subscription", subscriptionId:chosenSub, nodeId:chosenNode}
-        : {source:"v2", invite:invite.value.trim()};
-      const rules = appRules();
-      await invoke("start_core", {...selection, mode:mode.value, proxy:proxy.checked, tun:tun.checked, lan:lan.checked, rules});
-      appRulesInUse = JSON.stringify(rules);
-      if (selection.source === "v2") invite.value = "";
-    }
+    else await startCore();
   });
 });
+async function startCore() {
+  const selection = source === "subscription"
+    ? {source:"subscription", subscriptionId:chosenSub, nodeId:chosenNode}
+    : {source:"v2", invite:invite.value.trim()};
+  const rules = appRules();
+  await invoke("start_core", {...selection, mode:mode.value, proxy:proxy.checked, tun:tun.checked, lan:lan.checked, rules});
+  appRulesInUse = JSON.stringify(rules);
+  if (selection.source === "v2") invite.value = "";
+}
+// Picking another subscription node while connected reconnects through it, keeping
+// the mode, proxy, TUN and LAN settings: stop, wait for the old core to exit, start.
+function switchTo(subId, nodeId) {
+  act(async () => {
+    pick(subId, nodeId);
+    await invoke("stop_core");
+    for (const end = Date.now() + 30000; Date.now() < end; await sleep(150)) {
+      snapshot = await invoke("core_status");
+      if (!running(snapshot[0])) break;
+    }
+    if (running(snapshot[0])) throw "switch_slow";
+    await startCore();
+  });
+}
 lan.addEventListener("change", () => { localStorage.setItem("lanShare", lan.checked ? "on" : "off"); render(); });
 proxy.addEventListener("change", () => {
   const enabled = proxy.checked;
@@ -426,6 +442,12 @@ function autoPick() {
   }
 }
 function choose(subId, nodeId) {
+  const same = source === "subscription" && subId === chosenSub && nodeId === chosenNode;
+  if (subId && connected(snapshot[0]) && !same) {
+    switchTo(subId, nodeId);
+    setTimeout(() => { location.hash = "home"; }, reduceMotion ? 0 : 260);
+    return;
+  }
   pick(subId, nodeId);
   localError = "";
   render();
@@ -454,13 +476,14 @@ function nodeControls() {
     group.querySelector(".delete").disabled = subBusy || inUse;
     for (const node of group.querySelectorAll(".node")) {
       node.setAttribute("aria-checked", String(source === "subscription" && sub?.id === chosenSub && node.dataset.id === chosenNode));
-      node.disabled = subBusy || active || busy;
+      // While connected a click switches nodes; only the moments in between are locked.
+      node.disabled = subBusy || busy || (active && !connected(snapshot[0]));
       showLatency(node.querySelector(".latency"), latency.get(sub?.id + ":" + node.dataset.id));
     }
   }
   $("subscription-url").disabled = subBusy;
   $("add-sub").disabled = subBusy || !invoke;
-  setText($("selected-hint"), active ? "断开后才能换节点" : "");
+  setText($("selected-hint"), connected(snapshot[0]) ? "点别的节点会直接换过去" : "");
 }
 
 /** What is left on a subscription and until when, for the connect page. */
