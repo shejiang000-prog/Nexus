@@ -93,7 +93,7 @@ func (h *Handler) redeem(w http.ResponseWriter, r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	id, expires, err := h.ledger.redeem(r.Context(), exporter, token, public, sig, proof.ID(request), values["name"])
+	id, expires, err := h.accounts().redeem(r.Context(), exporter, token, public, sig, proof.ID(request), values["name"])
 	if err != nil {
 		return false
 	}

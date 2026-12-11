@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/tls"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -42,13 +43,16 @@ type Handler struct {
 	AllowExact     []string          `json:"allow_exact,omitempty"`
 	HealthPath     string            `json:"health_path,omitempty"`
 	LedgerPath     string            `json:"ledger_path,omitempty"`
+	AirportDir     string            `json:"airport_dir,omitempty"`
 	DisablePadding bool              `json:"disable_padding,omitempty"`
 	ledger         *Ledger
-	releaseLedger func() error
-	devices       proof.Devices
-	exact         map[netip.AddrPort]bool
-	sessions      *sync.Map
-	slots         chan struct{}
+	releaseLedger  func() error
+	airport        *Airport
+	releaseAir     func() error
+	devices        proof.Devices
+	exact          map[netip.AddrPort]bool
+	sessions       *sync.Map
+	slots          chan struct{}
 }
 
 func init() { caddy.RegisterModule(Handler{}) }
@@ -107,6 +111,23 @@ func (h *Handler) Provision(ctx caddy.Context) error {
 			return context.WithValue(context.WithValue(ctx, socketKey{}, conn), bindingKey{}, new(sync.Map))
 		})
 	}
+	if h.AirportDir != "" {
+		if len(devices) > 0 || h.LedgerPath != "" {
+			return errors.New("choose an airport directory, a ledger or static device keys")
+		}
+		h.airport, h.releaseAir, e = acquireAirport(h.AirportDir)
+		if e != nil {
+			return e
+		}
+		h.devices = h.airport
+		for _, s := range app.(*caddyhttp.App).Servers {
+			s.RegisterOnShutdown(func() {
+				if caddy.Exiting() {
+					h.airport.disconnectAll()
+				}
+			})
+		}
+	}
 	if h.LedgerPath != "" {
 		if len(devices) > 0 {
 			return errors.New("choose a ledger or static device keys")
@@ -129,8 +150,27 @@ func (h *Handler) Provision(ctx caddy.Context) error {
 	return nil
 }
 func (h *Handler) Cleanup() error {
+	if h.releaseAir != nil {
+		return h.releaseAir()
+	}
 	if h.releaseLedger != nil {
 		return h.releaseLedger()
+	}
+	return nil
+}
+
+// accounts is the ledger or the airport book, whichever this handler uses.
+type accounts interface {
+	register(proof.ID, func()) (func(), int64, bool)
+	redeem(ctx context.Context, secret, token, public, sig []byte, request proof.ID, name string) (proof.ID, sql.NullInt64, error)
+}
+
+func (h *Handler) accounts() accounts {
+	if h.airport != nil {
+		return h.airport
+	}
+	if h.ledger != nil {
+		return h.ledger
 	}
 	return nil
 }
@@ -187,7 +227,7 @@ func (h *Handler) authenticate(r *http.Request) *sessionBinding {
 	return fresh
 }
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
-	if h.ledger != nil && r.Method == "POST" && r.URL.Path == "/.well-known/nexus/v2/redeem" {
+	if h.accounts() != nil && r.Method == "POST" && r.URL.Path == "/.well-known/nexus/v2/redeem" {
 		if h.redeem(w, r) {
 			return nil
 		}
@@ -207,14 +247,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 		return next.ServeHTTP(w, r)
 	}
 	var expires int64 // Static devices have no account deadline.
-	if h.ledger != nil {
+	if book := h.accounts(); book != nil {
 		// Wake blocked upstream reads and downstream writes on either carrier.
 		q := http3.NexusConn(r.Context())
 		tcp, _ := r.Context().Value(socketKey{}).(net.Conn)
 		if q == nil && tcp == nil {
 			return next.ServeHTTP(w, r)
 		}
-		unregister, until, ok := h.ledger.register(bound.Device(), func() {
+		unregister, until, ok := book.register(bound.Device(), func() {
 			if q != nil {
 				q.CloseWithError(0, "")
 			} else {
@@ -317,6 +357,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 		return caddyhttp.Error(502, errors.New("dial failed"))
 	}
 	defer conn.Close()
+	if h.airport != nil {
+		conn = h.airport.meter(bound.Device(), conn)
+	}
 	stop := context.AfterFunc(r.Context(), func() { conn.Close() })
 	defer stop()
 	padResp := ""
@@ -356,7 +399,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 			conn.Close()
 			return
 		}
-		conn.(*net.TCPConn).CloseWrite()
+		conn.(interface{ CloseWrite() error }).CloseWrite()
 	}()
 	_, e = io.Copy(downWriter, conn)
 	conn.Close()
