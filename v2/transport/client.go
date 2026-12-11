@@ -21,6 +21,7 @@ import (
 
 	quic "github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
+	"github.com/shejiang000-prog/Nexus/v2/padding"
 	"github.com/shejiang000-prog/Nexus/v2/proof"
 	"github.com/shejiang000-prog/Nexus/v2/udp"
 	"golang.org/x/net/http2"
@@ -35,6 +36,7 @@ type Config struct {
 	OnState                               func(string)
 	Protect                               func(fd int) bool
 	Resolve                               func(context.Context, string) ([]netip.Addr, error)
+	DisablePadding                        bool
 }
 type Code uint8
 
@@ -243,7 +245,7 @@ func dialLane(ctx context.Context, c Config, kind string, pin []byte) (*transpor
 }
 func dialAddress(ctx context.Context, c Config, kind string, peer netip.AddrPort, pin []byte) (_ *transportLane, err error) {
 	name, _, _ := net.SplitHostPort(c.Authority)
-	l := &transportLane{authority: c.Authority, kind: kind, health: "https://" + c.Authority + c.HealthPath}
+	l := &transportLane{authority: c.Authority, kind: kind, health: "https://" + c.Authority + c.HealthPath, disablePad: c.DisablePadding}
 	var export proof.Exporter
 	defer func() {
 		if err != nil && l.close != nil {
@@ -375,6 +377,9 @@ func (l *transportLane) accepted(r *http.Response) error {
 			}
 			l.expiry.Store(n)
 		}
+		if v := r.Header.Get(padding.Header); v == padding.RespCap || v == padding.RespDown {
+			l.peerPad.Store(true)
+		}
 		l.ack.Store(true)
 		return nil
 	}
@@ -389,10 +394,19 @@ func (l *transportLane) accepted(r *http.Response) error {
 }
 
 type stream struct {
-	in    io.ReadCloser
-	out   *io.PipeWriter
+	in    io.Reader
+	out   io.Writer
+	pw    *io.PipeWriter
 	close func()
 	l     *transportLane
+}
+
+func (s *stream) pipeWriter() *io.PipeWriter {
+	if s.pw != nil {
+		return s.pw
+	}
+	pw, _ := s.out.(*io.PipeWriter)
+	return pw
 }
 
 func (s *stream) Read(p []byte) (int, error) {
@@ -402,7 +416,12 @@ func (s *stream) Read(p []byte) (int, error) {
 	}
 	n, e := s.in.Read(p)
 	if e != nil {
-		s.out.CloseWithError(io.ErrClosedPipe)
+		if pw := s.pipeWriter(); pw != nil {
+			pw.CloseWithError(io.ErrClosedPipe)
+		}
+		if errors.Is(e, padding.ErrProtocol) && s.close != nil {
+			s.Close()
+		}
 	}
 	if n > 0 {
 		// The selector treats a change in delivered as the signal and then reads the
@@ -427,7 +446,12 @@ func (s *stream) Write(p []byte) (int, error) {
 	}
 	return n, e
 }
-func (s *stream) CloseWrite() error { return s.out.Close() }
+func (s *stream) CloseWrite() error {
+	if pw := s.pipeWriter(); pw != nil {
+		return pw.Close()
+	}
+	return nil
+}
 func (s *stream) Close() error      { s.close(); return nil }
 
 // initial is optional optimistic data. No automatic replay is performed.
@@ -454,14 +478,31 @@ func (c *Client) DialTCP(ctx context.Context, target string, initial []byte) (io
 	pr, pw := io.Pipe()
 	req := (&http.Request{Method: "CONNECT", Host: a, URL: &url.URL{Scheme: "https", Host: a}, Body: pr, ContentLength: -1}).WithContext(ctx)
 	l.headers(req)
+	padUp := !l.disablePad && l.peerPad.Load()
+	if !l.disablePad {
+		if padUp {
+			req.Header.Set(padding.Header, padding.ReqBoth)
+		} else {
+			req.Header.Set(padding.Header, padding.ReqDown)
+		}
+	}
+	var out io.Writer = pw
+	if padUp {
+		out = padding.NewWriter(pw)
+	}
 	done := make(chan error, 1)
 	if len(initial) > 0 {
 		data := append([]byte(nil), initial...)
-		go func() { _, e := pw.Write(data); done <- e }()
+		go func() { _, e := out.Write(data); done <- e }()
 	}
 	resp, e := l.round(req)
 	if e == nil {
 		e = l.accepted(resp)
+	}
+	if e == nil && !l.disablePad {
+		if v := resp.Header.Get(padding.Header); v != "" && v != padding.RespCap && v != padding.RespDown {
+			e = &Error{Interrupted, padding.ErrProtocol}
+		}
 	}
 	if e != nil {
 		cancel()
@@ -478,7 +519,11 @@ func (c *Client) DialTCP(ctx context.Context, target string, initial []byte) (io
 	}
 	http3.NexusKeepTunnelAlive(ctx, resp.Body)
 	trace("tcp_open", l.kind, port)
-	s := &stream{in: resp.Body, out: pw, l: l}
+	var in io.Reader = resp.Body
+	if !l.disablePad && resp.Header.Get(padding.Header) == padding.RespDown {
+		in = padding.NewReader(resp.Body)
+	}
+	s := &stream{in: in, out: out, pw: pw, l: l}
 	s.close = sync.OnceFunc(func() { cancel(); pw.Close(); pr.Close(); resp.Body.Close(); l.active.Add(-1) })
 	if len(initial) > 0 {
 		select {

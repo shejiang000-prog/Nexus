@@ -37,6 +37,8 @@ type transportLane struct {
 	submitted    atomic.Uint64
 	last         atomic.Int64
 	ack          atomic.Bool
+	peerPad      atomic.Bool
+	disablePad   bool
 	expiry       *atomic.Int64
 	health       string
 }

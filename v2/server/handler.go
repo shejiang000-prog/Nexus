@@ -21,6 +21,7 @@ import (
 	quic "github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/nexus/congestion/bbr"
+	"github.com/shejiang000-prog/Nexus/v2/padding"
 	"github.com/shejiang000-prog/Nexus/v2/proof"
 	"github.com/shejiang000-prog/Nexus/v2/udp"
 )
@@ -36,12 +37,13 @@ type sessionBinding struct {
 type bindingKey struct{}
 type socketKey struct{}
 type Handler struct {
-	Authority     string            `json:"authority"`
-	DeviceKeys    map[string]string `json:"device_keys"`
-	AllowExact    []string          `json:"allow_exact,omitempty"`
-	HealthPath    string            `json:"health_path,omitempty"`
-	LedgerPath    string            `json:"ledger_path,omitempty"`
-	ledger        *Ledger
+	Authority      string            `json:"authority"`
+	DeviceKeys     map[string]string `json:"device_keys"`
+	AllowExact     []string          `json:"allow_exact,omitempty"`
+	HealthPath     string            `json:"health_path,omitempty"`
+	LedgerPath     string            `json:"ledger_path,omitempty"`
+	DisablePadding bool              `json:"disable_padding,omitempty"`
+	ledger         *Ledger
 	releaseLedger func() error
 	devices       proof.Devices
 	exact         map[netip.AddrPort]bool
@@ -225,12 +227,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 		defer unregister()
 		expires = until
 	}
-	accept := func() {
+	accept := func(padHeader string) {
 		w.Header().Set("Proxy-Authentication-Info", "Nexus2")
 		w.Header().Set("Nexus-Account-Expires", strconv.FormatInt(expires, 10))
+		if padHeader != "" {
+			w.Header().Set(padding.Header, padHeader)
+		}
 	}
 	if health {
-		accept()
+		padCap := ""
+		if !h.DisablePadding {
+			padCap = padding.RespCap
+		}
+		accept(padCap)
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Length", "32768")
 		w.Header().Set("Cache-Control", "private, no-store")
@@ -266,6 +275,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 		dest = net.JoinHostPort(parts[0], parts[1])
 		network = "udp"
 	}
+	var padUp, padDown bool
+	if network == "tcp" {
+		padVals := r.Header.Values(padding.Header)
+		if len(padVals) > 1 {
+			return caddyhttp.Error(400, denied)
+		}
+		if len(padVals) == 1 {
+			switch padVals[0] {
+			case padding.ReqDown:
+				if !h.DisablePadding {
+					padDown = true
+				}
+			case padding.ReqBoth:
+				if h.DisablePadding {
+					return caddyhttp.Error(400, denied)
+				}
+				padUp, padDown = true, true
+			default:
+				return caddyhttp.Error(400, denied)
+			}
+		}
+	}
 	select {
 	case h.slots <- struct{}{}:
 		defer func() { <-h.slots }()
@@ -288,7 +319,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 	defer conn.Close()
 	stop := context.AfterFunc(r.Context(), func() { conn.Close() })
 	defer stop()
-	accept()
+	padResp := ""
+	if !h.DisablePadding {
+		if network == "tcp" && padDown {
+			padResp = padding.RespDown
+		} else {
+			padResp = padding.RespCap
+		}
+	}
+	accept(padResp)
 	if network == "udp" {
 		w.Header().Set("Capsule-Protocol", "?1")
 	}
@@ -300,16 +339,32 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 	if network == "udp" {
 		return relayUDP(w, r, conn, conn.RemoteAddr().String())
 	}
+	var upReader io.Reader = r.Body
+	if padUp {
+		upReader = padding.NewReader(r.Body)
+	}
+	var downWriter io.Writer = flushingWriter{w, flush}
+	if padDown {
+		downWriter = padding.NewWriter(downWriter)
+	}
+	var upErr error
 	upDone := make(chan struct{})
 	go func() {
 		defer close(upDone)
-		io.Copy(conn, r.Body)
+		_, upErr = io.Copy(conn, upReader)
+		if errors.Is(upErr, padding.ErrProtocol) {
+			conn.Close()
+			return
+		}
 		conn.(*net.TCPConn).CloseWrite()
 	}()
-	_, e = io.Copy(flushingWriter{w, flush}, conn)
+	_, e = io.Copy(downWriter, conn)
 	conn.Close()
 	r.Body.Close()
 	<-upDone
+	if e == nil && errors.Is(upErr, padding.ErrProtocol) {
+		e = upErr
+	}
 	return e
 }
 

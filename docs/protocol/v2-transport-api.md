@@ -4,6 +4,7 @@
 
 ## 变更记录
 
+- 2026-12-12 · 2.2。新增 TCP 隧道首包随机填充（`v2/padding`），仅对 H2/H3 的 TCP CONNECT 生效；CONNECT-UDP、health 与 redeem 不变。通过 TLS 内请求/响应头 `Nexus-Pad` 零额外往返协商，完全向后兼容既有 2.x 客户端与旧 `nexus-node`。`transport.Config` 新增可选 `DisablePadding`（默认 false），服务端 `Handler` 新增可选 JSON 字段 `disable_padding`（默认 false）；移动端 gomobile 接口签名不变。
 - 2026-11-24 · 2.1。`Mobile.startPinned` 在 `start` 的原参数之后追加 32 字节 SPKI SHA-256，`Invitation.pin()` 返回邀请中的值。域名可传空值沿用公有 PKI；有固定值则两者均须通过。IP 入口必须提供固定值，并匹配证书 IP SAN 与有效期。H2、H3 和独立兑换每次握手均校验，连接 IP 不发送 SNI。证书错误为 2，调用方停止重试。Go 对应 `transport.StartPinned(parent, config, pin)`。老 `Start` 继续接受原有严格 PKI 的 IP 调用（需有效 IP SAN 和受信证书链）。App 领取的 IP 邀请始终走新入口。
 - 2026-11-23 · M3（`2a566ea`、`56bf5b9`）。Android 增加独立邀请兑换绑定和 TCP 半关闭。调用方可选用 `Stream.closeWrite()`。Go 的 `DialTCP` 保持 `io.ReadWriteCloser` 返回类型，需要半关闭的调用方可断言 `interface{ CloseWrite() error }`。现有调用方可沿用原代码。
 - 2026-11-23 · M0。固定默认 H2 握手配置，Go 与移动端增加可选节点解析回调。原有移动端调用在 Protector 与 Observer 之间补入 Resolver，可传 null。此后接口变更须在本节注明提交、调用方影响和迁移方式。
@@ -57,6 +58,46 @@ val resolver = mobile.Resolver { host ->
 ```
 
 Android 的邀请兑换使用独立绑定 `enrollment.Enrollment.parse` 和 `redeem`。先解析并展示节点地址，确认后用 Keystore 签署本次兑换握手的证明。回执中的设备 ID 为 16 字节标识；`expiresAt` 是账户到期的 Unix 秒，`expiryKnown` 用来区分长期有效和旧节点未给出信息。导入器读取邀请中的 SPKI 固定值，Android 随设备记录保存，用于后续业务握手。业务方法沿用原签名；新增 `Stream.closeWrite()` 仅发送上行结束，调用方仍可读取目标在 EOF 后返回的数据。目标先结束发送时，中继结束该流。传输收到对端关闭通知后，后续写入返回错误，即使应用还没有读完下行。通知仍在网络中传播时，成功写入无法证明目标已经收到，调用方不自动重放。
+
+## TCP 首包填充（Nexus-Pad）
+
+为打散嵌套 TLS（TLS-in-TLS）握手期间的外层 TLS 记录长度（H2）与 QUIC 报文长度（H3），TCP CONNECT 隧道在两个方向各自对开头写入进行随机长度填充，之后发送结束标记并切换为原样透传（零额外开销）。CONNECT-UDP、health 与 redeem 均不启用填充。
+
+### 协商与向后兼容（零额外往返）
+
+所有能力与方向标记仅通过已认证 TLS 连接内部的 HTTP 首部 `Nexus-Pad` 传递，不改变 URL、ALPN、SETTINGS、端口或未认证站点响应：
+
+| 场景 | 客户端请求头 `Nexus-Pad` | 服务端响应头 `Nexus-Pad` | 实际填充方向 |
+|---|---|---|---|
+| 旧客户端 ↔ 新节点 | 缺失 | `1`（仅声明能力，旧客户端忽略） | 双向均不填充 |
+| 新客户端 ↔ 旧节点 | `r1` | 缺失 | 双向均不填充 |
+| 新客户端 ↔ 新节点（本 lane 尚未收到过节点响应） | `r1` | `w1` | 下行填充，本条流上行不填充；响应同时将本 lane 标记为支持填充 |
+| 新客户端 ↔ 新节点（本 lane 已收到过 `1` 或 `w1`） | `rw1` | `w1` | 双向均填充（包含 `DialTCP` 的 `initial` 乐观数据） |
+
+- 服务端仅在 `authenticate()` 与账本登记均通过后的 `accept()` 中返回 `Nexus-Pad`：已认证的 `health`（HEAD/GET）、`CONNECT-UDP` 和非填充 TCP CONNECT 返回 `Nexus-Pad: 1`；启用下行填充的 TCP CONNECT 返回 `Nexus-Pad: w1`。未认证请求仍原样交回普通站点，不返回 `Nexus-Pad`。
+- 客户端在 `l.accepted(resp)` 中统一记录 `l.peerPad`（按 lane 隔离，不跨连接假设服务端版本）。桌面与 Android 正常启动后会在首条业务流前调用 `Confirm()`（`HEAD /health.bin`），H3→H2 故障切换和 H2→H3 恢复也会先用 `health` 验证新 lane；因此这些路径的**首条业务流即可双向填充**。仅当调用方跳过 `Confirm()` 直接在冷 lane 上 `DialTCP`（且之前无 UDP/health），或 `acquire()` 在空闲关闭/GOAWAY 后静默重建 lane 且紧接着发起首条 TCP 流时，该首条流的上行不填充（下行仍填充，同一 lane 的第二条流起双向填充）。
+- 服务端对重复 `Nexus-Pad` 或未知取值（以及禁用填充时收到 `rw1`）返回 HTTP 400；客户端收到无法识别的 `Nexus-Pad` 响应值立即中止该流。
+
+### 帧格式与接收校验
+
+启用填充的方向初始进入成帧模式，每帧为大端 4 字节首部加负载与随机填充，发送方在发出 `K = 6` 帧后紧接 4 字节全零结束标记并永久切为原样透传：
+
+```
++------------------+------------------+---------------------+----------------------+
+| data_len (u16be) | pad_len (u16be)  | data (data_len B)   | padding (pad_len B)  |
++------------------+------------------+---------------------+----------------------+
+结束标记：data_len = 0, pad_len = 0（0x00 0x00 0x00 0x00），合并附在第 K 帧末尾写入。
+```
+
+- **发送策略（每方向独立）**：
+  - `K = 6` 帧；每帧填充字节由 `crypto/rand` 播种的每流 `math/rand/v2.ChaCha8` 生成（非全 0）。
+  - 帧 0–5 的随机填充区间依次为 `[32, 512]`、`[32, 448]`、以及四个 `[16, 240]` 字节。单方向最大填充 `1,920` 字节，加上 `6×4 + 4 = 28` 字节帧头，单方向上限 `1,948` 字节，**双向合计硬上限 `3,896` 字节（< 4 KiB）**。
+  - 当开头写入（帧 0–4）大于 `1,024` 字节且切分后尾段 ≥ `128` 字节时，按 `[384, 896]` 字节随机切分再分别填充，不引入任何人为延迟，将大握手记录（如 ML-KEM768 ClientHello 或合并的 ServerHello+Certificate）拆散为随机外层记录。
+  - 第 6 帧将 4 字节结束标记拼入同一次 `Write`，随后释放临时缓冲并进入纯透传，大流量零额外分配与拷贝。
+- **接收方严格校验（`v2/padding.Reader`）**：
+  - `MaxDataLen = 16,384`、`MaxPadLen = 1,024`、`MaxFrames = 16`、`MaxTotalPad = 4,096`。
+  - 拒绝 `data_len == 0 && pad_len > 0`、超限帧、超限累计填充、超限帧数以及任意半截帧头/负载/填充；仅允许在精确帧边界或透传阶段正常 `EOF`（兼容半关闭 `CloseWrite`）。
+  - 一旦触发 `padding.ErrProtocol`，客户端或服务端立即关闭该 TCP 流并回收资源；丢弃填充使用栈上固定 512 字节缓冲，不按对端声明长度分配内存。
 
 ## 浏览器参考配置维护
 

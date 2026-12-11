@@ -110,7 +110,7 @@ def stage_client(work, source, patched):
     subprocess.run(["git", "archive", "--format=zip", "-o", archive, LIBXRAY], cwd=source, check=True)
     with zipfile.ZipFile(archive) as z:
         z.extractall(lib)
-    for package in ("internal/congestion", "udp", "transport", "proof", "mobile", "enrollment"):
+    for package in ("internal/congestion", "padding", "udp", "transport", "proof", "mobile", "enrollment"):
         dest = lib / {"mobile": "nexusmobile", "enrollment": "enrollment"}.get(package, "internal/nexusv2/" + package)
         shutil.copytree(V2 / package, dest, ignore=shutil.ignore_patterns("*_test.go", "testdata"))
         for f in dest.rglob("*.go"):
