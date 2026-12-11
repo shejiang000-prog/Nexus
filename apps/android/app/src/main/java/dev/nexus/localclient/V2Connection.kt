@@ -9,6 +9,10 @@ internal fun v2Request(context: Context, key: String): Intent =
 internal class V2Failure(val code: Int) : Exception()
 
 internal object V2Connection {
+    /** A subscription line refused by its panel means the plan, not an invitation. */
+    fun error(code: Int, subscription: Boolean) =
+        if (subscription && code == 3) "节点没有放行这台设备，可能套餐到期或流量用完了。续费后更新订阅再试" else error(code)
+
     fun error(code: Int) = when (code) {
         1 -> "V2 节点配置无效，请检查连接参数"
         2 -> "节点证书验证失败。请核对节点地址和系统时间，或联系邀请人"

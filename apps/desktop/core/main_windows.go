@@ -20,6 +20,7 @@ import (
 	"unsafe"
 
 	mobile "github.com/xtls/libxray/nexusmobile"
+	"github.com/xtls/libxray/subscriptions"
 	"github.com/xtls/libxray/tuntrust"
 	"github.com/xtls/libxray/v2vpn"
 	"github.com/xtls/xray-core/app/dispatcher"
@@ -204,9 +205,11 @@ func listenProxy(mode string, packets *packetSession, start func(*core.Config) e
 	return 0, 0, errPort
 }
 
-func run(invite, mode string, packets *packetSession) error {
+func run(invite, mode string, packets *packetSession) error { return runV2(invite, mode, packets, false) }
+
+func runV2(invite, mode string, packets *packetSession, subscription bool) error {
 	fmt.Println("connecting")
-	d, err := loadDevice(invite)
+	d, err := loadDeviceFor(invite, subscription)
 	if err != nil {
 		return err
 	}
@@ -262,7 +265,7 @@ func run(invite, mode string, packets *packetSession) error {
 			return errors.New("session stopped")
 		}
 		if session.ErrorCode() != 0 {
-			return errors.New("device authentication failed")
+			return errDeviceRefused
 		}
 		if lane != last {
 			if last != "" {
@@ -405,10 +408,18 @@ func command() (result string) {
 			}
 		}()
 	}
+	invite, subscription := "", false
 	if req.Source == "subscription" {
-		return runSubscription(req.SubscriptionID, req.NodeID, req.Mode, packets)
+		n, err := subscriptionNode(req.SubscriptionID, req.NodeID)
+		link, ok := subscriptions.V2Invite(n)
+		if err != nil || !ok {
+			return runSubscription(req.SubscriptionID, req.NodeID, req.Mode, packets)
+		}
+		invite, subscription = link, true
+	} else {
+		invite = *req.Invite
 	}
-	if err := run(*req.Invite, req.Mode, packets); err != nil {
+	if err := runV2(invite, req.Mode, packets, subscription); err != nil {
 		if code := tunErrorCode(err); code != "" {
 			return code
 		}
@@ -420,6 +431,9 @@ func command() (result string) {
 		}
 		if errors.Is(err, errConfig) {
 			return "routing"
+		}
+		if subscription {
+			return subscriptionV2Code(err)
 		}
 		return errorCode(err)
 	}

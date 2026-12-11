@@ -46,6 +46,8 @@ const messages = {
   missing: "程序文件不完整，请重新安装 Nexus。",
   routing: "分流规则加载失败，请重新安装 Nexus。",
   app_node: "「分软件节点」里选的节点已经不在订阅里了，去设置里重新选一个。",
+  app_v2: "「分软件节点」暂时不能选专线，去设置里换一个节点。",
+  subscription_account: "节点没有放行这台电脑，可能套餐到期或流量用完了。续费后更新一下订阅再试。",
   busy: "先断开连接，再退出私人节点。",
   switch_slow: "旧连接没能及时断开，过几秒再点一次节点。",
   identity_changed: "节点信息刚变过，请再确认一次。",
@@ -100,7 +102,7 @@ const messages = {
   cancelled: "已取消。",
   owner_failed: "没成功，再试一次。"
 };
-const protocolName = protocol => ({hysteria:"Hysteria2", vless:"VLESS", vmess:"VMess", trojan:"Trojan", shadowsocks:"Shadowsocks"})[protocol] || String(protocol).toUpperCase();
+const protocolName = protocol => ({hysteria:"Hysteria2", vless:"VLESS", vmess:"VMess", trojan:"Trojan", shadowsocks:"Shadowsocks", "nexus-v2":"Nexus 专线"})[protocol] || String(protocol).toUpperCase();
 const modeInputs = [...document.querySelectorAll('input[name="mode"]')];
 const mode = {
   get value() { return modeInputs.find(input => input.checked)?.value; },

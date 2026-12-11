@@ -36,6 +36,12 @@ private val fetchTimeouts = java.util.concurrent.ScheduledThreadPoolExecutor(1) 
 
 private const val MAX_BYTES = 512 * 1024
 private val protocols = setOf("vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "tuic", "anytls")
+
+/** Panels that run Nexus V2 nodes give Nexus one invitation per node in its subscription. */
+internal const val V2_LINE = "nexus-v2"
+private const val V2_PREFIX = "nexus://invite/v2#"
+internal const val V2_NOT_READY = "专线还没准备好，更新订阅后再试"
+private fun linkLine(line: String) = line.trim().let { it.substringBefore("://") in protocols || it.startsWith(V2_PREFIX) }
 internal fun nodeKey(source: String, node: JSONObject) = source + ":" + Base64.encodeToString(
     java.security.MessageDigest.getInstance("SHA-256").digest(node.toString().toByteArray()),Base64.NO_WRAP)
 internal fun InputStream.bounded(maximum: Int): ByteArray = use { input ->
@@ -95,6 +101,7 @@ data class Subscription(val id: String, val label: String, val url: String, val 
 }
 
 class Subscriptions(context: Context, private val download: ((String) -> Pair<String,String>)? = null) {
+    private val app = context.applicationContext
     internal fun interval(source: Subscription) = if (source.url.isEmpty()) 0 else appearance.getInt("refresh/"+source.id,1)
     private val prefs = context.getSharedPreferences("subscriptions", Context.MODE_PRIVATE)
     internal val appearance = context.getSharedPreferences("subscription-layout",Context.MODE_PRIVATE)
@@ -174,6 +181,14 @@ class Subscriptions(context: Context, private val download: ((String) -> Pair<St
         var usage = ""
         val content = if (url.isEmpty()) source else (download?.invoke(url) ?: fetch(URL(url), 30000)).let { (body, info) -> usage = info; body }
         val nodes = parse(content)
+        // Enroll each V2 line once; later updates find the same device at once. A line the
+        // panel turns away (plan over) stays unavailable until an update enrolls it.
+        for (i in 0 until nodes.length()) {
+            val n = nodes.getJSONObject(i)
+            if (n.optString("type") != V2_LINE) continue
+            runCatching { V2Devices.enroll(app, V2Invite.parse(n.getString("config")), subscription = true).key }
+                .onSuccess { n.put("v2", it) }
+        }
         synchronized(SubscriptionRefresh) {
             if (previous != null) {
                 check(inUse || previous.id !in SubscriptionRefresh.protectedSources)
@@ -200,7 +215,8 @@ class Subscriptions(context: Context, private val download: ((String) -> Pair<St
                 connection.readTimeout = 15000
                 connection.useCaches = false
                 // Panels pick the format by User-Agent; "v2rayN" selects Base64 share links.
-                connection.setRequestProperty("User-Agent", "Nexus/0.1.0 (compatible; v2rayN)")
+                // "nexus-airport/1" asks panels that run Nexus V2 nodes for V2 invitations.
+                connection.setRequestProperty("User-Agent", "Nexus/0.1.0 (compatible; v2rayN) nexus-airport/1")
                 val code = connection.responseCode
                 if (code in setOf(301, 302, 303, 307, 308) && hop < 3) {
                     val next = URL(target, requireNotNull(connection.getHeaderField("Location")))
@@ -222,7 +238,7 @@ class Subscriptions(context: Context, private val download: ((String) -> Pair<St
         val raw = content.trim().removePrefix("\uFEFF").trim()
         val body = if (raw.matches(Regex("[A-Za-z0-9+/=_\\s-]+"))) decode64(raw).trim() else raw
         val json=if(body.startsWith("{")) checkedObject(body) else null
-        if (json==null && !body.lineSequence().any {it.trim().substringBefore("://") in protocols}) {
+        if (json==null && !body.lineSequence().any(::linkLine)) {
             val loader = Yaml(SafeConstructor(LoaderOptions()))
             var depth = 0
             var events = 0
@@ -253,9 +269,16 @@ class Subscriptions(context: Context, private val download: ((String) -> Pair<St
                 require(config is String || config is JSONObject)
                 add(n.getString("type"),n.getString("name"),config)
             }
-        } else if (!body.startsWith("{") && body.lineSequence().any { it.trim().substringBefore("://") in protocols }) {
+        } else if (!body.startsWith("{") && body.lineSequence().any(::linkLine)) {
             for (line in body.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }) {
                 require(line.length <= 16384)
+                if (line.startsWith(V2_PREFIX)) {
+                    val invite = runCatching { V2Invite.parse(line) }.getOrNull() ?: continue
+                    require(nodes.length() < 2048)
+                    nodes.put(JSONObject().put("type", V2_LINE).put("config", line)
+                        .put("name", invite.name.filterNot { it.isISOControl() }.take(96).ifBlank { invite.host }))
+                    continue
+                }
                 val type = line.substringBefore("://")
                 if (type !in protocols) continue
                 val uri = Uri.parse(line)

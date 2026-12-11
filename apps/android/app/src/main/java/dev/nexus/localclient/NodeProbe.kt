@@ -85,7 +85,7 @@ internal object NodeProbe {
         val token = UUID.randomUUID().toString()
         for (row in rows) {
             currentCoroutineContext().ensureActive()
-            if (CompatEngine.problem(row.node) != null) continue
+            if (CompatEngine.problem(row.node) != null || row.node.optString("type") == V2_LINE) continue
             val out = try {
                 CompatEngine.resolved(CompatEngine.outbound(row.node),network)
             } catch (_: UnknownHostException) {

@@ -64,7 +64,8 @@ func fetchSubscription(u *url.URL) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", errSubFormat
 	}
-	req.Header.Set("User-Agent", "Nexus/0.1.0 (compatible; v2rayN)")
+	// "nexus-airport/1" asks panels that run Nexus V2 nodes for V2 invitations.
+	req.Header.Set("User-Agent", "Nexus/0.1.0 (compatible; v2rayN) nexus-airport/1")
 	resp, err := client.Do(req)
 	if via := viaConnection(transport); err != nil && via != nil {
 		defer via.CloseIdleConnections()

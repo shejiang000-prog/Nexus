@@ -129,6 +129,12 @@ class TunnelService : VpnService() {
                 val node = source.nodes.getJSONObject(index)
                 val dns = requireNotNull(intent.getStringExtra("dns"))
                 require(dns.split('.').let { parts -> parts.size == 4 && parts.all { p -> p.toIntOrNull() in 0..255 && p == p.toIntOrNull().toString() } })
+                if (node.optString("type") == V2_LINE) {
+                    // A V2 line runs like an owner's V2 node, with the device enrolled at import.
+                    val device = V2Devices.get(this, node.optString("v2")) ?: throw UnsupportedNode(V2_NOT_READY)
+                    return@runCatching Plan(JSONObject().put("protocol", "blackhole").put("tag", "selected"),
+                        source.label + " · " + node.getString("name"), dns, null, nodeKey(source.id, node), device)
+                }
                 if (refs!=null) {
                     // Each alternate also remembers its node's content key, so failover still finds it
                     // after the subscription updates during this connection.
@@ -230,6 +236,7 @@ class TunnelService : VpnService() {
                             .put("updated",source.updated)
                     }
                     val node=source.nodes.getJSONObject(ref.getInt("index"))
+                    require(node.optString("type")!=V2_LINE)
                     Plan(CompatEngine.outbound(node),source.label+" · "+node.getString("name"),plan.dns,nodeKey(source.id,node))
                 }.getOrNull()
                 if (next!=null) {
@@ -305,9 +312,9 @@ class TunnelService : VpnService() {
                     if (plan.v2 != null && result != 0 && !V2Connection.retry(result)) {
                         getSharedPreferences("local", 0).edit().remove(RESUME).apply()
                         disconnect()
-                        state.value = TunnelState(node = plan.node, error = V2Connection.error(result))
+                        state.value = TunnelState(node = plan.node, error = V2Connection.error(result, plan.v2.key.startsWith("v2s:")))
                     } else if (result != 0 && network != null && (failures <= 8 || plan.checkKey != null || plan.v2 != null)) {
-                        state.value = TunnelState(vpn = true, node = plan.node, error = if (plan.v2 != null) V2Connection.error(result) else "节点不可用，正在等待重试")
+                        state.value = TunnelState(vpn = true, node = plan.node, error = if (plan.v2 != null) V2Connection.error(result, plan.v2.key.startsWith("v2s:")) else "节点不可用，正在等待重试")
                         main.postDelayed({
                             if (token == serial) {
                                 val next = if (attempt >= 1 || plan.checkKey!=null) runCatching { nextPlan(plan) }.getOrDefault(plan) else plan

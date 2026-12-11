@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -65,6 +66,18 @@ var (
 	errNoIdentity      = errors.New("no local identity")
 	errKeyMissing      = errors.New("local key missing")
 )
+
+// subscriptionV2Code tells a customer whose panel turned the device away (plan
+// over, data used up, subscription reset) to look at the account, not at an invite.
+func subscriptionV2Code(err error) string {
+	var carrier *transport.Error
+	if errors.Is(err, enrollment.ErrRejected) || errors.Is(err, errDeviceRefused) || errors.As(err, &carrier) && carrier.Code == transport.Authentication {
+		return "subscription_account"
+	}
+	return errorCode(err)
+}
+
+var errDeviceRefused = errors.New("device authentication failed")
 
 func errorCode(err error) string {
 	var carrier *transport.Error
@@ -249,17 +262,24 @@ func removeDevice(expected string) error {
 	return os.Remove(filepath.Join(dir, "active"))
 }
 
-func loadDevice(link string) (*device, error) {
+func loadDevice(link string) (*device, error) { return loadDeviceFor(link, false) }
+
+// A subscription's V2 invitation gets a device of its own, kept apart from the
+// owner's node: it never becomes the active identity, and a node that comes back
+// with a new certificate gets a fresh enrollment instead of an identity error.
+func loadDeviceFor(link string, subscription bool) (*device, error) {
 	dir, lock, err := lockProfile()
 	if err != nil {
 		return nil, err
 	}
 	defer windows.CloseHandle(lock)
 
-	return loadLockedDevice(dir, link)
+	return loadLockedDeviceFor(dir, link, subscription)
 }
 
-func loadLockedDevice(dir, link string) (*device, error) {
+func loadLockedDevice(dir, link string) (*device, error) { return loadLockedDeviceFor(dir, link, false) }
+
+func loadLockedDeviceFor(dir, link string, subscription bool) (*device, error) {
 	var invite *enrollment.Invitation
 	var alias string
 	var err error
@@ -270,6 +290,10 @@ func loadLockedDevice(dir, link string) (*device, error) {
 			return nil, errInviteInvalid
 		}
 		alias = invite.LocalID()
+		if subscription {
+			scoped := sha256.Sum256([]byte("subscription\x00" + alias + "\x00" + hex.EncodeToString(invite.Pin())))
+			alias = hex.EncodeToString(scoped[:])
+		}
 	} else {
 		alias, err = activeAlias(dir)
 		if err != nil {
@@ -343,7 +367,7 @@ func loadLockedDevice(dir, link string) (*device, error) {
 		return nil, err
 	}
 	key.lease = lease
-	if invite != nil {
+	if invite != nil && !subscription {
 		if err := save(active, []byte(alias)); err != nil {
 			return nil, err
 		}

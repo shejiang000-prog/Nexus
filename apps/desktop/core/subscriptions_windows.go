@@ -223,9 +223,11 @@ func importSource(input string) (*savedSource, error) {
 		source.URL, source.Name = input, publicName(u.Hostname(), "订阅")
 	}
 	nodes, err := subscriptions.Parse(body)
-	if err != nil {
+	invites := subscriptions.V2Invites(body)
+	if err != nil && len(invites) == 0 {
 		return nil, errSubFormat
 	}
+	nodes = append(invites, nodes...)
 	for _, n := range nodes {
 		if !source.infoName(n.Name) {
 			source.Nodes = append(source.Nodes, n)

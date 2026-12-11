@@ -131,6 +131,17 @@ func nodeDestination(node subscriptions.Node) (xnet.Destination, error) {
 
 func checkSubscriptionNode(ctx context.Context, nodes []subscriptions.Node, index int, r *checkupResult) {
 	node := nodes[index]
+	if link, ok := subscriptions.V2Invite(node); ok {
+		handshake, cancel := context.WithTimeout(ctx, nodeTimeout)
+		start := time.Now()
+		err := probeV2Invite(handshake, link)
+		cancel()
+		r.Reach, r.Handshake = ptr(err == nil), ptr(err == nil)
+		if err == nil {
+			r.Latency = ptr(time.Since(start).Milliseconds())
+		}
+		return
+	}
 	dest, err := nodeDestination(node)
 	if err != nil {
 		r.Handshake = ptr(false)

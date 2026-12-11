@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
+	"github.com/xtls/libxray/subscriptions"
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common/geodata"
 	xnet "github.com/xtls/xray-core/common/net"
@@ -111,6 +112,9 @@ func subscriptionOutbound(sub, node, tag string) (*core.OutboundHandlerConfig, s
 		return nil, "app_node"
 	} else if err != nil {
 		return nil, subscriptionError(err)
+	}
+	if _, ok := subscriptions.V2Invite(n); ok {
+		return nil, "app_v2" // A program can't be sent through a V2 line yet.
 	}
 	var config conf.OutboundDetourConfig
 	out, err := buildSubscriptionOutbound(n, &config, tag)

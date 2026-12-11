@@ -13,6 +13,7 @@ import (
 
 	"github.com/apernet/quic-go"
 	v2transport "github.com/xtls/libxray/internal/nexusv2/transport"
+	"github.com/xtls/libxray/enrollment"
 	"github.com/xtls/libxray/subscriptions"
 	"github.com/xtls/xray-core/app/proxyman"
 	xnet "github.com/xtls/xray-core/common/net"
@@ -131,7 +132,29 @@ func probeRegisteredV2(ctx context.Context, dir string) error {
 	return nil
 }
 
+// probeV2Invite times a TCP connection to a V2 invitation's node. Enrollment
+// waits for the first real connection, so a latency test never creates devices.
+func probeV2Invite(ctx context.Context, link string) error {
+	invite, err := enrollment.Parse(link)
+	if err != nil {
+		return errSubFormat
+	}
+	dest, err := xnet.ParseDestination("tcp:" + invite.Authority())
+	if err != nil {
+		return errSubFormat
+	}
+	// The same dialer as every other node probe, so it leaves outside the tunnel.
+	conn, err := internet.DialSystem(ctx, dest, nil)
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
 func probeSubscription(ctx context.Context, node subscriptions.Node) error {
+	if link, ok := subscriptions.V2Invite(node); ok {
+		return probeV2Invite(ctx, link)
+	}
 	var config conf.OutboundDetourConfig
 	out, err := buildSubscriptionOutbound(node, &config, "selected")
 	if err != nil {

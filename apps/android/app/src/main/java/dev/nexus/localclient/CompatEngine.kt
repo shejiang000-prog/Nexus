@@ -42,7 +42,11 @@ object CompatEngine {
     /** Converts a subscription node into one Xray outbound, or throws [UnsupportedNode] with a reason. */
     fun outbound(node: JSONObject): JSONObject = try {
         if (Usage.isInfo(node.optString("name"))) throw UnsupportedNode("信息")
-        convert(node)
+        // A V2 line connects through the V2 session; Xray only holds the tunnel's place.
+        if (node.optString("type") == V2_LINE) {
+            if (!node.has("v2")) throw UnsupportedNode(V2_NOT_READY)
+            JSONObject().put("protocol", "blackhole").put("tag", "selected")
+        } else convert(node)
     } catch (e: UnsupportedNode) {
         throw e
     } catch (e: Exception) {

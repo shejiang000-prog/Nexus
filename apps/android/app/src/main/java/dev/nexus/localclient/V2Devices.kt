@@ -99,7 +99,7 @@ internal object V2Devices {
     fun list(ctx: Context): List<V2Node> = prefs(ctx).all.keys.filter { it.startsWith("v2:") }.sorted().mapNotNull { get(ctx, it) }
 
     fun get(ctx: Context, key: String): V2Node? {
-        if (!key.startsWith("v2:")) return null
+        if (!key.startsWith("v2:") && !key.startsWith("v2s:")) return null
         val j = prefs(ctx).getString(key, null)?.let(::JSONObject) ?: return null
         val authority = j.getString("authority")
         return V2Node(key, authority, j.getString("name"), j.getString("id"),
@@ -110,8 +110,13 @@ internal object V2Devices {
     // The pending record contains only a request ID. A lost reply retries the same proof
     // identity with a fresh TLS exporter. The invitation bearer is never written to disk.
     @Synchronized
-    fun enroll(context: Context, invite: V2Invite, endpoint: String = invite.authority, ca: ByteArray = byteArrayOf()): V2Node {
-        val key = "v2:" + invite.value.localID()
+    fun enroll(context: Context, invite: V2Invite, endpoint: String = invite.authority, ca: ByteArray = byteArrayOf(), subscription: Boolean = false): V2Node {
+        // A subscription's V2 line gets a device of its own ("v2s:"), kept out of the owner's
+        // node list. Its pin is part of the key, so a node that comes back with a new
+        // certificate simply enrolls again.
+        val key = if (subscription) "v2s:" + java.security.MessageDigest.getInstance("SHA-256")
+            .digest((invite.value.localID() + "\u0000" + enc.encodeToString(invite.pin)).toByteArray())
+            .joinToString("") { "%02x".format(it) } else "v2:" + invite.value.localID()
         get(context, key)?.let {
             if (!it.pin.contentEquals(invite.pin)) throw V2Failure(2)
             return it
@@ -156,7 +161,7 @@ internal object V2Devices {
 
     @Synchronized
     fun remove(context: Context, key: String) {
-        require(key.matches(Regex("v2:[a-f0-9]{64}"))) { "设备记录无效" }
+        require(key.matches(Regex("v2s?:[a-f0-9]{64}"))) { "设备记录无效" }
         val local = context.getSharedPreferences("local", Context.MODE_PRIVATE)
         val edit = local.edit().remove("apps/$key").remove("exit/$key")
         for (field in listOf(TunnelService.LAST, TunnelService.RESUME)) {

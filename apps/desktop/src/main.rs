@@ -90,6 +90,8 @@ fn error_label(line: &str) -> &'static str {
         "error:no_identity" => "no_identity",
         "error:routing" => "routing",
         "error:app_node" => "app_node",
+        "error:app_v2" => "app_v2",
+        "error:subscription_account" => "subscription_account",
         "error:subscription_changed" => "subscription_changed",
         "error:subscription_download" => "subscription_download",
         "error:subscription_format" => "subscription_format",
