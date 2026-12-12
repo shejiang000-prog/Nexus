@@ -245,7 +245,7 @@ class MainActivity : ComponentActivity() {
                                 },pick={ if(shownV2==null && shownRow!=null) picking=true else { addSubscription=false;page="订阅" } },mode=::changeMode,
                                 addSubscription={addSubscription=true;page="订阅"},addServer={page="我的服务器"},
                                 receive={page="领取"},checkup={page="一键体检"},
-                                nodeInfo=if(shownV2!=null) shownV2.mode+" · "+shownV2.statusText(tunnel)+" · "+shownV2.expiryText() else shownRow?.let { it.type.uppercase()+" · "+it.source.label }.orEmpty(),
+                                nodeInfo=if(shownV2!=null) shownV2.mode+" · "+shownV2.statusText(tunnel)+" · "+shownV2.expiryText() else shownRow?.let { it.typeLabel+" · "+it.source.label }.orEmpty(),
                                 region=if(shownV2!=null) "V2" else shownRow?.region.orEmpty(),
                                 latency=shownRow?.let { catalog?.results?.get(it.favorite) }?.takeIf {it.ok}?.ms,
                                 failed=shownRow?.let { catalog?.results?.get(it.favorite) }?.ok==false && !tunnel.active,

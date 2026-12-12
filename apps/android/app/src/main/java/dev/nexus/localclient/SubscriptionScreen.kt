@@ -43,6 +43,8 @@ import org.json.JSONObject
 
 internal data class NodeRow(val source: Subscription, val index: Int, val node: JSONObject) {
     val type get() = node.getString("type")
+    /** What the list shows for the protocol; a panel's V2 line reads as its dedicated line. */
+    val typeLabel get() = if (type == V2_LINE) "Nexus 专线" else type.uppercase()
     val region by lazy {
         val data = node.optJSONObject("config")
         data?.optString("country")?.takeIf { it.isNotBlank() }?.take(32)
@@ -403,7 +405,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
             val type=row.type
             val problem=problems?.get(row.favorite)
             val metric=metrics[row.favorite]
-            val usable=type in CompatEngine.types && problems!=null && problem==null
+            val usable=(type in CompatEngine.types || type==V2_LINE) && problems!=null && problem==null
             val info=listOfNotNull(problem?.let { if(it=="信息") it else "无法使用：$it" },
                 SplitRouting.SHOES.takeIf {bypass && type in ShoesEngine.types && usable}).joinToString(" · ")
             val grouped=sort=="默认"
@@ -412,7 +414,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
             // Sorting, filtering and refreshes move rows to their new place instead of jumping.
             Box(Modifier.animateItem(fadeInSpec=motionTween(Motion.standard),placementSpec=motionSpring(Spring.StiffnessMediumLow,1f),
                 fadeOutSpec=motionTween(Motion.quick))) { ListEntrance(index) { Column {
-                SignalNode(row.region,row.title,if(grouped) type.uppercase() else type.uppercase()+" · "+row.source.label,
+                SignalNode(row.region,row.title,if(grouped) row.typeLabel else row.typeLabel+" · "+row.source.label,
                     metric?.takeIf {it.ok}?.ms,chosenNode==row.favorite,info,{detail=row},
                     if(!busy && usable) ({
                         onPick(row,allRows)
@@ -436,7 +438,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
         title = { Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             RegionBadge(row.region)
             Column { Text(row.title, style = MaterialTheme.typography.titleLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-                Text(row.type.uppercase() + " · " + row.source.label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp) }
+                Text(row.typeLabel + " · " + row.source.label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp) }
         } },
         text = { Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             val theme = MaterialTheme.colorScheme
