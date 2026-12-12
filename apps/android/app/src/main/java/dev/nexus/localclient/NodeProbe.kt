@@ -63,8 +63,10 @@ internal object NodeProbe {
                     }
                 }
                 try {
+                    // A panel's V2 line is measured over its own V2 connection.
+                    val v2 = rows.filter { it.type == V2_LINE }.mapNotNull { row -> V2Devices.get(context, row.node.optString("v2"))?.let { row to it } }
                     val worker = async(Dispatchers.IO) {
-                        batch(rows, network, targets, factory, ready) { row, value ->
+                        batch(rows, network, targets, factory, ready, v2) { row, value ->
                             quality.record(row.favorite,value.ok,value.ms,value)
                             onResult(row,value)
                         }
@@ -76,7 +78,7 @@ internal object NodeProbe {
     }
 
     private suspend fun batch(rows: List<NodeRow>, network: android.net.Network, targets: List<ProbeSite>, factory: SSLSocketFactory,
-                              ready: (List<Int>) -> Unit, result: (NodeRow,ProbeResult) -> Unit): Int {
+                              ready: (List<Int>) -> Unit, v2: List<Pair<NodeRow,V2Node>>, result: (NodeRow,ProbeResult) -> Unit): Int {
         val ins = JSONArray()
         val outs = JSONArray()
         val rules = JSONArray()
@@ -142,6 +144,14 @@ internal object NodeProbe {
             val active = AtomicInteger()
             val peak = AtomicInteger()
             coroutineScope {
+                for ((row, node) in v2) launch {
+                    peak.accumulateAndGet(active.incrementAndGet(), ::maxOf)
+                    try {
+                        val value = probeV2(node, network)
+                        ensureActive()
+                        result(row, value)
+                    } finally { active.decrementAndGet() }
+                }
                 repeat(minOf(8, entries.size)) {
                     launch {
                         while (isActive) {
@@ -163,6 +173,54 @@ internal object NodeProbe {
                 try { if (xray) CompatEngine.invoke("stopXray") } finally { CompatEngine.probeSockets(null) }
             }
         }
+    }
+
+    /**
+     * A V2 line: the same measure as the other nodes, over a V2 connection bound to the
+     * physical network. Two requests on one stream; the second round trip is the latency.
+     */
+    private suspend fun probeV2(node: V2Node, network: android.net.Network): ProbeResult = coroutineScope {
+        val client = java.util.concurrent.atomic.AtomicReference<mobile.Client?>()
+        val io = async(Dispatchers.IO) { runCatching { v2Request(node, network, client) } }
+        try {
+            withTimeoutOrNull(8000 + REPEAT_MS) { io.await() }?.getOrElse { e ->
+                val reason = when (if (e is Exception) runCatching { mobile.Mobile.errorCode(e) }.getOrDefault(0) else 0) {
+                    2 -> "握手失败"
+                    else -> if (e is SocketTimeoutException) "超时" else "节点拒绝"
+                }
+                ProbeResult(-1, reason, "$V2_PROBE_SITE · $reason")
+            } ?: ProbeResult(-1, "超时", "$V2_PROBE_SITE · 超时")
+        } finally { client.getAndSet(null)?.stop() }
+    }
+
+    private const val V2_PROBE_SITE = "cp.cloudflare.com"
+
+    private fun v2Request(node: V2Node, network: android.net.Network, holder: java.util.concurrent.atomic.AtomicReference<mobile.Client?>): ProbeResult {
+        val client = mobile.Mobile.startPinned(node.authority, node.endpoint, "auto", node.ca, node.deviceIdBytes, null, node.signer(),
+            mobile.Protector { fd -> runCatching { ParcelFileDescriptor.fromFd(fd).use { network.bindSocket(it.fileDescriptor) }; true }.getOrDefault(false) },
+            mobile.Resolver { host -> network.getAllByName(host).joinToString(",") { it.hostAddress!! } }, null, node.pin)
+        holder.set(client)
+        val stream = client.dialTCP("$V2_PROBE_SITE:80", null)
+        try {
+            val request = "HEAD /generate_204 HTTP/1.1\r\nHost: $V2_PROBE_SITE\r\nUser-Agent: Nexus\r\n\r\n".toByteArray()
+            fun status(): Int {
+                val head = StringBuilder()
+                while (!head.contains("\r\n\r\n")) {
+                    val chunk = stream.read(16384)
+                    if (chunk.isEmpty() || head.length > 65536) throw ConnectException()
+                    head.append(String(chunk, Charsets.ISO_8859_1))
+                }
+                return head.toString().substringAfter(' ').take(3).toIntOrNull() ?: throw ConnectException()
+            }
+            val start = SystemClock.elapsedRealtime()
+            stream.write(request)
+            if (status() != 204) return ProbeResult(-1, "测试地址不可达", "$V2_PROBE_SITE · 测试地址不可达")
+            val total = SystemClock.elapsedRealtime() - start
+            val again = SystemClock.elapsedRealtime()
+            stream.write(request)
+            val rtt = if (status() == 204) SystemClock.elapsedRealtime() - again else total
+            return ProbeResult(rtt, "", "$V2_PROBE_SITE · HTTP 204 · $rtt ms（首次连接 $total ms）")
+        } finally { runCatching { stream.close() } }
     }
 
     private suspend fun probe(port: Int, token: String, targets: List<ProbeSite>, factory: SSLSocketFactory): ProbeResult {

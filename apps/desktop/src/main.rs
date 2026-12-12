@@ -674,6 +674,7 @@ fn main() {
             import_link::pending_import,
             updates::check_update,
             open_repository,
+            updates::download_update,
             updates::install_update
         ])
         .build(tauri::generate_context!())

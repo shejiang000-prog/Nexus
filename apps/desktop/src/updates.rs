@@ -13,6 +13,10 @@ use tauri_plugin_updater::{Error, Update, UpdaterExt};
 const RELEASES: &str = "https://github.com/shejiang000-prog/Nexus/releases";
 static PENDING: tauri::async_runtime::Mutex<Option<Update>> =
     tauri::async_runtime::Mutex::const_new(None);
+// The verified installer of a found update, downloaded in the background so
+// installing is quick. Keyed by version: a newer release replaces it.
+static DOWNLOADED: tauri::async_runtime::Mutex<Option<(String, Vec<u8>)>> =
+    tauri::async_runtime::Mutex::const_new(None);
 // Short requests hold a shared guard until their sidecar has exited. Installation
 // waits for those requests, then keeps new network sessions out through handoff.
 pub(super) static REQUESTS: RwLock<()> = RwLock::new(());
@@ -29,7 +33,7 @@ fn update_error(error: Error) -> &'static str {
 }
 
 #[tauri::command]
-pub(super) async fn check_update(app: tauri::AppHandle) -> Result<Option<String>, &'static str> {
+pub(super) async fn check_update(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, &'static str> {
     let mut pending = PENDING.try_lock().map_err(|_| "update_busy")?;
     *pending = None;
     let updater = app
@@ -56,9 +60,22 @@ pub(super) async fn check_update(app: tauri::AppHandle) -> Result<Option<String>
     {
         return Err("update_check");
     }
-    let version = version.clone();
+    let found = serde_json::json!({"version": version, "notes": update.body.clone().unwrap_or_default()});
     *pending = Some(update);
-    Ok(Some(version))
+    Ok(Some(found))
+}
+
+/// Downloads and verifies the found update without touching the connection.
+#[tauri::command]
+pub(super) async fn download_update() -> Result<(), &'static str> {
+    let update = PENDING.try_lock().map_err(|_| "update_busy")?.as_ref().ok_or("update_check")?.clone();
+    let mut downloaded = DOWNLOADED.lock().await;
+    if downloaded.as_ref().is_some_and(|(version, _)| *version == update.version) {
+        return Ok(());
+    }
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(update_error)?;
+    *downloaded = Some((update.version.clone(), bytes));
+    Ok(())
 }
 
 #[tauri::command]
@@ -67,10 +84,18 @@ pub(super) async fn install_update() -> Result<(), &'static str> {
     let update = pending.as_ref().ok_or("update_check")?.clone();
     // Download verifies the artifact and its signed version before touching a
     // running connection. install() independently verifies the same bytes.
-    let bytes = update
-        .download(|_, _| {}, || {})
+    let cached = DOWNLOADED
+        .lock()
         .await
-        .map_err(update_error)?;
+        .take()
+        .filter(|(version, _)| *version == update.version);
+    let bytes = match cached {
+        Some((_, bytes)) => bytes,
+        None => update
+            .download(|_, _| {}, || {})
+            .await
+            .map_err(update_error)?,
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = REQUESTS.write().map_err(|_| "update_cleanup")?;
         super::stop_and_wait()?;

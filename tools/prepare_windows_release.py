@@ -22,6 +22,19 @@ def sign_if_configured(file):
     return True
 
 
+def changelog_notes(version, changelog=Path(__file__).resolve().parents[1] / "CHANGELOG.md"):
+    """This version's CHANGELOG entry: the desktop shows it when an update is ready."""
+    lines = changelog.read_text(encoding="utf-8").splitlines()
+    heading = "## " + version
+    if lines.count(heading) != 1:
+        raise ValueError("Missing or repeated changelog version")
+    section = lines[lines.index(heading) + 1:]
+    notes = "\n".join(section[:next((i for i, s in enumerate(section) if s.startswith("## ")), len(section))]).strip()
+    if not notes:
+        raise ValueError("Empty release notes")
+    return notes
+
+
 def prepare(tag, setup, cli, config):
     if not re.fullmatch(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", tag):
         raise ValueError("Expected a stable vX.Y.Z tag")
@@ -44,7 +57,7 @@ def prepare(tag, setup, cli, config):
         sig = base64.b64decode(record[1], validate=True)
         if len(pub) != 42 or len(sig) != 74 or pub[2:10] != sig[2:10] or not record[2].endswith(b"\tversion:" + version.encode()):
             raise ValueError("Updater signing key or signed version differs from the bundled configuration")
-        manifest = {"version": version, "platforms": {"windows-x86_64": {
+        manifest = {"version": version, "notes": changelog_notes(version), "platforms": {"windows-x86_64": {
             "url": f"https://github.com/shejiang000-prog/Nexus/releases/download/{tag}/{setup.name}",
             "signature": signature}}}
         (setup.parent / "latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")

@@ -357,6 +357,7 @@ dialog::backdrop { background: rgba(10,20,64,.35); backdrop-filter: blur(4px); a
 @keyframes fade { from { opacity: 0; } }
 dialog h2 { font-size: 15px; margin-bottom: 6px; }
 dialog p { color: #4A5A70; font-size: 12.5px; overflow-wrap: anywhere; }
+dialog p.notes { white-space: pre-line; max-height: 260px; overflow-y: auto; line-height: 1.6; }
 dialog form { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 dialog .btn { background: #EEF2F8; color: #0F1B2D; border-color: #E1E7F0; }
 dialog .btn:hover:not(:disabled) { background: #E3E9F2; }

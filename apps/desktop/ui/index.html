@@ -137,6 +137,9 @@
       <svg class="icon node-check" aria-hidden="true"><use href="#i-check"/></svg>
     </button>
   </template>
+  <dialog id="confirm-update" aria-labelledby="confirm-update-title"><h2 id="confirm-update-title">新版本已准备好</h2><p id="update-notes" class="notes"></p>
+    <form method="dialog"><button value="later" class="btn">稍后</button><button value="install" class="btn primary" autofocus>立即安装</button></form>
+  </dialog>
   <dialog id="confirm-import" aria-labelledby="confirm-import-title"><h2 id="confirm-import-title">添加这个订阅？</h2><p id="import-hint"></p>
     <form method="dialog"><button value="cancel" class="btn">忽略</button><button value="add" class="btn primary" autofocus>添加</button></form>
   </dialog>

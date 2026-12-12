@@ -69,6 +69,11 @@ internal fun ReleaseStartup(){
     val update by AppUpdate.state.collectAsState()
     val scope=rememberCoroutineScope()
     LaunchedEffect(Unit){ReleaseUpdates.check(ctx)}
+    // On Wi-Fi a new version downloads quietly first; on mobile data it waits for 「更新」.
+    LaunchedEffect(latest?.tag){ latest?.let { release ->
+        val cm=ctx.getSystemService(android.net.ConnectivityManager::class.java)
+        if(!cm.isActiveNetworkMetered) AppUpdate.prefetch(ctx,release)
+    } }
     val tunnel by TunnelService.state.collectAsState()
     LaunchedEffect(tunnel.connectedAt){ if(ReleaseUpdates.connected()) ReleaseUpdates.check(ctx,afterConnect=true) }
     if(consent){
@@ -78,17 +83,18 @@ internal fun ReleaseStartup(){
     }else if(restricted){
         val close={restricted=false;prefs.edit().remove("boot-restricted").apply();Unit}
         AlertDialog(onDismissRequest=close,title={Text("系统限制了开机连接")},text={Text("请在连接页手动连接，或在系统 VPN 设置中开启始终连接。")},confirmButton={PrimaryAction(close){Text("知道了")}})
-    }else latest?.takeIf {it.tag!=dismissed}?.let {release->
+    }else latest?.takeIf {it.tag!=dismissed && (update as? AppUpdate.State.Downloading)?.quiet!=true}?.let {release->
         // The dialog stays up while downloading so the tap visibly does something.
         val downloading=update as? AppUpdate.State.Downloading
-        AlertDialog(onDismissRequest={dismissed=release.tag},title={Text("有新版本 "+release.version)},
+        val ready=(update as? AppUpdate.State.Ready)?.version==release.version
+        AlertDialog(onDismissRequest={dismissed=release.tag},title={Text(if(ready) "新版本 "+release.version+" 已下载好" else "有新版本 "+release.version)},
             text={
                 if(downloading!=null) Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Text(updateLabel(downloading).orEmpty())
                     LinearProgressIndicator({downloading.percent/100f},Modifier.fillMaxWidth())
                 } else Text((update as? AppUpdate.State.Failed)?.message ?: release.summary.ifEmpty {"可在 GitHub 查看此版本。"})
             },
-            confirmButton={ if(downloading==null) PrimaryAction({scope.launch {AppUpdate.start(ctx,release)}}){Text("更新")} },
+            confirmButton={ if(downloading==null) PrimaryAction({scope.launch {AppUpdate.start(ctx,release)}}){Text(if(ready) "立即安装" else "更新")} },
             dismissButton={SecondaryAction({dismissed=release.tag}){Text(if(downloading!=null)"后台下载" else "稍后")}})
     }
     // The installer's confirmation needs Nexus in front; this composable lives as long as the activity.
@@ -103,7 +109,8 @@ internal fun ReleaseStartup(){
 }
 
 internal fun updateLabel(state:AppUpdate.State)=when(state) {
-    is AppUpdate.State.Downloading->"正在下载 "+state.percent+"%"
+    is AppUpdate.State.Downloading->(if(state.quiet) "正在后台下载 " else "正在下载 ")+state.percent+"%"
+    is AppUpdate.State.Ready->"已下载好，点一下安装"
     AppUpdate.State.Installing,is AppUpdate.State.Confirm->"正在安装…"
     is AppUpdate.State.Failed->state.message
     AppUpdate.State.Idle->null
@@ -125,10 +132,10 @@ internal fun UpdateSettings(){
             trailing={ Switch(auto,{auto=it;prefs.edit().putBoolean("automatic",it).apply()},colors=switchColors()) })
         val release=latest
         val update by AppUpdate.state.collectAsState()
-        val working=update is AppUpdate.State.Downloading || update is AppUpdate.State.Installing || update is AppUpdate.State.Confirm
+        val working=(update as? AppUpdate.State.Downloading)?.quiet==false || update is AppUpdate.State.Installing || update is AppUpdate.State.Confirm
         if(release!=null) ListRow("有新版本 "+release.version,
             updateLabel(update) ?: release.summary.lines().firstOrNull { it.isNotBlank() }.orEmpty().take(80),GroupPlace.Last,
-            enabled=!working,trailing={ if(!working) LinkLabel("更新") }) { scope.launch {AppUpdate.start(ctx,release)} }
+            enabled=!working,trailing={ if(!working) LinkLabel(if(update is AppUpdate.State.Ready) "安装" else "更新") }) { scope.launch {AppUpdate.start(ctx,release)} }
         else ListRow("检查更新",when { busy->"正在检查…"; checked->"当前 "+BuildConfig.VERSION_NAME+" 已是最新"
             failed->if(ReleaseUpdates.connected()) "暂时检查不了更新" else "连接后再检查更新"; else->"当前版本 "+BuildConfig.VERSION_NAME },
             GroupPlace.Last,enabled=!busy) { busy=true;scope.launch {try{checked=ReleaseUpdates.check(ctx,true);failed=!checked}finally{busy=false}} }

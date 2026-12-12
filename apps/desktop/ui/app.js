@@ -773,21 +773,49 @@ $("confirm-sub").addEventListener("close", () => {
 const updateAction = $("update-action");
 const updateFeedback = $("update-feedback");
 let availableVersion = "";
+let updateNotes = "";
+let updateReady = false;
+let updatePrompted = "";
 let retryUpdate = false;
+// A found update downloads quietly; once it is verified and ready, one prompt says
+// what is new and installs it on one click.
+async function prefetchUpdate(version) {
+  try { await invoke("download_update"); } catch {
+    // Not downloaded now: the 「安装」 button downloads and installs as before.
+    if (version === availableVersion) updateFeedback.textContent = "有新版本 " + version + "，安装时会先断开连接";
+    return;
+  }
+  if (version !== availableVersion) return;
+  updateReady = true;
+  updateFeedback.textContent = "新版本 " + version + " 已下载好，安装时会先断开连接";
+  if (updatePrompted === version) return;
+  updatePrompted = version;
+  $("confirm-update-title").textContent = "新版本 " + version + " 已准备好";
+  const notes = updateNotes.replace(/^- /gm, "• ").trim();
+  $("update-notes").textContent = (notes ? notes + "\n\n" : "") + "安装时会先断开连接。";
+  if (!document.querySelector("dialog[open]")) $("confirm-update").showModal();
+}
+$("confirm-update").addEventListener("close", () => {
+  if ($("confirm-update").returnValue === "install") softwareUpdate(false);
+});
 async function softwareUpdate(automatic) {
   if (!invoke) return;
   updateAction.disabled = true;
   try {
     if (availableVersion) {
-      updateFeedback.textContent = "正在下载更新…";
+      updateFeedback.textContent = updateReady ? "正在安装…" : "正在下载更新…";
       await invoke("install_update");
     } else {
       if (!automatic) updateFeedback.textContent = "正在检查…";
-      availableVersion = await invoke("check_update") || "";
+      const found = await invoke("check_update");
+      availableVersion = found?.version || "";
+      updateNotes = found?.notes || "";
+      updateReady = false;
       if (availableVersion) {
         updateAction.textContent = "安装";
         updateAction.classList.add("primary");
-        updateFeedback.textContent = "有新版本 " + availableVersion + "，安装时会先断开连接";
+        updateFeedback.textContent = "有新版本 " + availableVersion + "，正在后台下载";
+        prefetchUpdate(availableVersion);
       } else updateFeedback.textContent = "已是最新版本";
     }
   } catch (err) {
@@ -798,6 +826,7 @@ async function softwareUpdate(automatic) {
     }
     if (err === "update_signature" || err === "update_check") {
       availableVersion = "";
+      updateReady = false;
       updateAction.textContent = "检查更新";
       updateAction.classList.remove("primary");
     }

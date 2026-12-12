@@ -27,7 +27,10 @@ import kotlinx.coroutines.withContext
 internal object AppUpdate {
     sealed interface State {
         data object Idle : State
-        data class Downloading(val percent: Int) : State
+        /** [quiet]: started on its own on Wi-Fi; the prompt waits until the package is ready. */
+        data class Downloading(val percent: Int, val quiet: Boolean = false) : State
+        /** A verified package of this version is waiting in the cache. */
+        data class Ready(val version: String) : State
         data object Installing : State
         /** The system's confirmation screen, launched by the UI once Nexus is in front. */
         data class Confirm(val intent: Intent) : State
@@ -36,6 +39,8 @@ internal object AppUpdate {
 
     val state = MutableStateFlow<State>(State.Idle)
     private val lock = Mutex()
+    /** The user asked to install: a download already running installs when it is done. */
+    @Volatile private var install = false
     private const val MAX_APK = 160L * 1024 * 1024
     private const val RECONNECT = "update-reconnect"
 
@@ -59,28 +64,47 @@ internal object AppUpdate {
     internal fun servedName(header: String?) =
         header?.substringAfter("filename=", "")?.substringBefore(';')?.trim()?.trim('"')?.takeIf { it.isNotEmpty() }
 
-    suspend fun start(ctx: Context, release: ReleaseInfo) = withContext(Dispatchers.IO) {
+    /** Downloads and installs; a package already downloaded installs at once. */
+    suspend fun start(ctx: Context, release: ReleaseInfo) {
+        install = true
+        (state.value as? State.Downloading)?.let { state.value = it.copy(quiet = false) }
+        fetch(ctx, release)
+    }
+
+    /** Downloads in the background without asking; [start] then installs at once. */
+    suspend fun prefetch(ctx: Context, release: ReleaseInfo) = fetch(ctx, release)
+
+    private suspend fun fetch(ctx: Context, release: ReleaseInfo) = withContext(Dispatchers.IO) {
+        // A running download sees [install] when it finishes.
         if (!lock.tryLock()) return@withContext
         try {
             val app = ctx.applicationContext
-            val dir = File(app.cacheDir, "update").apply { deleteRecursively(); mkdirs() }
-            val apk = File(dir, "nexus.apk")
-            state.value = State.Downloading(0)
-            try {
-                val copy = assetName(release.version, arrayOf())
-                val mirrored = MIRRORS.any { url ->
-                    runCatching { download(app, url, apk, copy) { state.value = State.Downloading(it) } }.isSuccess
+            val dir = File(app.cacheDir, "update")
+            val apk = File(dir, "nexus-${release.version}.apk")
+            if (!(apk.isFile && genuine(app, apk, release.version))) {
+                dir.deleteRecursively(); dir.mkdirs()
+                val quiet = !install
+                fun progress(percent: Int) { state.value = State.Downloading(percent, quiet && !install) }
+                progress(0)
+                // A quiet download that fails says nothing: the prompt then offers the usual 「更新」.
+                fun fail(message: String) { state.value = if (install) State.Failed(message) else State.Idle; install = false }
+                try {
+                    val copy = assetName(release.version, arrayOf())
+                    val mirrored = MIRRORS.any { url -> runCatching { download(app, url, apk, copy, ::progress) }.isSuccess }
+                    if (!mirrored) download(app, assetUrl(release), apk, progress = ::progress)
+                } catch (_: Exception) {
+                    fail(if (ReleaseUpdates.connected()) "下载没成功，再试一次" else "下载没成功，连接后再试")
+                    return@withContext
                 }
-                if (!mirrored) download(app, assetUrl(release), apk) { state.value = State.Downloading(it) }
-            } catch (_: Exception) {
-                state.value = State.Failed(if (ReleaseUpdates.connected()) "下载没成功，再试一次" else "下载没成功，连接后再试")
-                return@withContext
+                if (!genuine(app, apk, release.version)) {
+                    apk.delete()
+                    fail("下载的安装包校验没通过，没有安装")
+                    return@withContext
+                }
             }
-            if (!genuine(app, apk, release.version)) {
-                apk.delete()
-                state.value = State.Failed("下载的安装包校验没通过，没有安装")
-                return@withContext
-            }
+            state.value = State.Ready(release.version)
+            if (!install) return@withContext
+            install = false
             state.value = State.Installing
             // The process is replaced during the update; reconnect afterwards if it was connected.
             app.getSharedPreferences("local", 0).edit().putBoolean(RECONNECT, ReleaseUpdates.connected()).commit()
