@@ -172,58 +172,82 @@ func (c *Client) State() string {
 	}
 	return c.s.current().kind
 }
-func (c *Client) acquire(business bool) (*transportLane, error) {
-	s := c.s
+
+type reconnectAttempt struct {
+	old     *transportLane
+	done    chan struct{}
+	err     error
+	retryAt time.Time
+}
+
+// The session owns the dial. A short-lived caller may leave without cancelling
+// other waiters, and a concurrent selector switch always wins over a stale dial.
+func (s *selector) redial(a *reconnectAttempt) {
+	var next *transportLane
+	var err error
+	if s.mode == "auto" && a.old.kind == "h2" && time.Since(time.Unix(0, a.old.last.Load())) < 10*time.Minute {
+		ctx, cancel := context.WithTimeout(s.ctx, 1500*time.Millisecond)
+		next, err = s.dial(ctx, "h2")
+		cancel()
+	}
+	if next == nil && (err == nil || !terminalDialError(err)) {
+		next, err = s.initial()
+	}
+	if err == nil && s.set(a.old, next) {
+		// GOAWAY may leave established streams draining.
+		go s.retire(a.old)
+	}
 	s.mu.Lock()
-	if s.ctx.Err() != nil {
-		s.mu.Unlock()
-		return nil, networkError(context.Cause(s.ctx))
+	if err != nil && s.lane == a.old {
+		a.err = networkError(err)
+		a.retryAt = time.Now().Add(250 * time.Millisecond)
+	} else if s.reconnect == a {
+		s.reconnect = nil
 	}
-	l := s.lane
-	changed := false
-	if !l.usable() {
-		var next *transportLane
-		var err error
-		if s.mode == "auto" && l.kind == "h2" && time.Since(time.Unix(0, l.last.Load())) < 10*time.Minute {
-			ctx, cancel := context.WithTimeout(s.ctx, 1500*time.Millisecond)
-			next, err = s.dial(ctx, "h2")
-			cancel()
-		}
-		if next == nil && (err == nil || !terminalDialError(err)) {
-			next, err = s.initial()
-		}
-		if err != nil {
-			s.mu.Unlock()
-			if cause := context.Cause(s.ctx); cause != nil {
-				return nil, networkError(cause)
-			}
-			return nil, networkError(err)
-		}
-		// A peer can send GOAWAY while earlier streams are still draining.
-		go s.retire(l)
-		l = next
-		s.lane = l
-		trace("selected", l.kind, "")
-		changed = true
-	}
-	if business {
-		l.active.Add(1)
-		l.opening.Add(1)
-		l.submit()
-	}
+	close(a.done)
 	s.mu.Unlock()
-	if changed {
-		select {
-		case s.events <- l.kind:
-		case <-s.ctx.Done():
-			if business {
-				l.active.Add(-1)
-				l.opening.Add(-1)
-			}
+}
+
+func (c *Client) acquire(ctx context.Context, business bool) (*transportLane, error) {
+	s := c.s
+	for {
+		s.mu.Lock()
+		if s.ctx.Err() != nil {
+			s.mu.Unlock()
 			return nil, networkError(context.Cause(s.ctx))
 		}
+		if err := ctx.Err(); err != nil {
+			s.mu.Unlock()
+			return nil, networkError(err)
+		}
+		l := s.lane
+		if l.usable() {
+			if business {
+				l.active.Add(1)
+				l.opening.Add(1)
+				l.submit()
+			}
+			s.mu.Unlock()
+			return l, nil
+		}
+		a := s.reconnect
+		if a == nil || a.old != l || (a.err != nil && !time.Now().Before(a.retryAt)) {
+			a = &reconnectAttempt{old: l, done: make(chan struct{})}
+			s.reconnect = a
+			go s.redial(a)
+		}
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, networkError(ctx.Err())
+		case <-s.ctx.Done():
+			return nil, networkError(context.Cause(s.ctx))
+		case <-a.done:
+			if a.err != nil {
+				return nil, a.err
+			}
+		}
 	}
-	return l, nil
 }
 func networkError(e error) error {
 	var a x509.UnknownAuthorityError
@@ -277,7 +301,7 @@ func dialAddress(ctx context.Context, c Config, kind string, peer netip.AddrPort
 		l.usable = h.CanTakeNewRequest
 		l.round = h.RoundTrip
 	} else {
-		q, closeAll, packets, e := dialQUIC(ctx, net.UDPAddrFromAddrPort(peer), name, c.Roots, c.Protect, pin)
+		q, closeAll, signals, e := dialQUIC(ctx, net.UDPAddrFromAddrPort(peer), name, c.Roots, c.Protect, pin)
 		if e != nil {
 			return nil, e
 		}
@@ -287,7 +311,7 @@ func dialAddress(ctx context.Context, c Config, kind string, peer netip.AddrPort
 		l.stats = func() uint64 { return q.ConnectionStats().BytesReceived }
 		l.srtt = func() time.Duration { return q.ConnectionStats().SmoothedRTT }
 		l.minRTT = func() time.Duration { return q.ConnectionStats().MinRTT }
-		l.packets = packets
+		l.packets, l.interactive = signals.packets, signals.interactive
 		export = q.ExportKeyingMaterial
 		l.h3 = (&http3.Transport{MaxResponseHeaderBytes: 262144, EnableDatagrams: true}).NewClientConn(q)
 		l.round = l.h3.RoundTrip
@@ -305,6 +329,10 @@ func dialAddress(ctx context.Context, c Config, kind string, peer netip.AddrPort
 func (l *transportLane) headers(r *http.Request) {
 	r.Header = make(http.Header)
 	r.Header.Set("User-Agent", "")
+	if l.kind == "h3" {
+		// Keep streams at the same urgency incremental (round robin).
+		r.Header.Set("Priority", "u=3, i")
+	}
 	if !l.ack.Load() {
 		r.Header.Set("Proxy-Authorization", l.proof)
 	}
@@ -315,7 +343,7 @@ func (c *Client) AccountExpiry() int64 { return c.expiry.Load() }
 
 // Confirm verifies the current device on demand without marking the carrier as busy.
 func (c *Client) Confirm() (result error) {
-	l, err := c.acquire(false)
+	l, err := c.acquire(c.s.ctx, false)
 	if err != nil {
 		return err
 	}
@@ -452,7 +480,7 @@ func (s *stream) CloseWrite() error {
 	}
 	return nil
 }
-func (s *stream) Close() error      { s.close(); return nil }
+func (s *stream) Close() error { s.close(); return nil }
 
 // initial is optional optimistic data. No automatic replay is performed.
 func (c *Client) DialTCP(ctx context.Context, target string, initial []byte) (io.ReadWriteCloser, error) {
@@ -460,7 +488,7 @@ func (c *Client) DialTCP(ctx context.Context, target string, initial []byte) (io
 	if e != nil || len(initial) > 16384 {
 		return nil, &Error{Configuration, errors.New("invalid target or initial length")}
 	}
-	l, e := c.acquire(true)
+	l, e := c.acquire(ctx, true)
 	if e != nil {
 		return nil, e
 	}
@@ -559,6 +587,9 @@ func (a *Association) ReadPacket() ([]byte, error) {
 	return p, e
 }
 func (a *Association) WritePacket(p []byte) error {
+	if a.l.interactive != nil && !a.dns && udp.InteractiveSize(len(p)) {
+		a.l.interactive()
+	}
 	e := a.a.WritePacket(p)
 	if e == nil {
 		a.l.submit()
@@ -573,12 +604,25 @@ func (c *Client) OpenUDP(ctx context.Context, target string) (*Association, erro
 	return c.openUDP(ctx, target, nil)
 }
 
+// OpenInteractiveUDP submits a small first packet once, with CONNECT, just
+// like tunnel DNS. A lost response is OutcomeUnknown, never a replay.
+func (c *Client) OpenInteractiveUDP(ctx context.Context, target string, first []byte) (*Association, error) {
+	if !udp.InteractiveSize(len(first)) {
+		return nil, &Error{Configuration, errors.New("invalid interactive datagram length")}
+	}
+	frame, err := udp.DatagramCapsule(first)
+	if err != nil {
+		return nil, err
+	}
+	return c.openUDP(ctx, target, frame)
+}
+
 func (c *Client) openUDP(ctx context.Context, target string, frame []byte) (*Association, error) {
 	a, e := proof.Authority(target)
 	if e != nil {
 		return nil, &Error{Configuration, e}
 	}
-	l, e := c.acquire(true)
+	l, e := c.acquire(ctx, true)
 	if e != nil {
 		return nil, e
 	}
@@ -606,6 +650,13 @@ func (l *transportLane) openUDP(ctx context.Context, a string, business bool, fr
 	}
 	l.headers(req)
 	req.Header.Set("Capsule-Protocol", "?1")
+	if l.kind == "h3" {
+		if p == "53" {
+			req.Header.Set("Priority", "u=0, i")
+		} else if frame != nil {
+			req.Header.Set("Priority", "u=2, i")
+		}
+	}
 	var r io.Reader
 	var w io.Writer
 	var d udp.Datagrams
@@ -630,7 +681,9 @@ func (l *transportLane) openUDP(ctx context.Context, a string, business bool, fr
 				req.Proto = "connect-udp"
 				e = s.SendRequestHeader(req)
 				if e == nil && frame != nil {
-					trace("dns_first_submit", l.kind, p)
+					if p == "53" {
+						trace("dns_first_submit", l.kind, p)
+					}
 					_, e = s.Write(frame)
 				}
 				if e == nil {
@@ -647,7 +700,9 @@ func (l *transportLane) openUDP(ctx context.Context, a string, business bool, fr
 		pr, pw := io.Pipe()
 		req.Body = pr
 		if frame != nil {
-			trace("dns_first_submit", l.kind, p)
+			if p == "53" {
+				trace("dns_first_submit", l.kind, p)
+			}
 			req.Body = struct {
 				io.Reader
 				io.Closer
@@ -688,10 +743,10 @@ func (l *transportLane) openUDP(ctx context.Context, a string, business bool, fr
 	if business {
 		http3.NexusKeepTunnelAlive(ctx, resp.Body)
 		trace("udp_open", l.kind, p)
-		if frame != nil {
+		if frame != nil && p == "53" {
 			trace("dns_write_accepted", l.kind, p)
 		}
 	}
 	channel := udp.New(ctx, r, w, d, func(e error) bool { var x *quic.DatagramTooLargeError; return errors.As(e, &x) }, func() { cancel(); closeStream(); release() })
-	return &Association{channel, l, labTrace && p == "53"}, nil
+	return &Association{channel, l, p == "53"}, nil
 }

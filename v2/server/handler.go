@@ -34,6 +34,7 @@ func (m MemoryDevices) Lookup(id proof.ID) *ecdsa.PublicKey { return m[id] }
 type sessionBinding struct {
 	proof.Binding
 	declaredLost func() uint64 // Bound to the congestion controller of this H3 connection.
+	interactive  func()
 }
 type bindingKey struct{}
 type socketKey struct{}
@@ -214,6 +215,7 @@ func (h *Handler) authenticate(r *http.Request) *sessionBinding {
 	}
 	cc := bbr.NewBbrSender(bbr.DefaultClock{}, size, bbr.ProfileStandard)
 	fresh.declaredLost = cc.DeclaredLostPackets
+	fresh.interactive = cc.MarkInteractive
 	v, loaded := h.sessions.LoadOrStore(q, fresh)
 	if loaded {
 		bound := v.(*sessionBinding)
@@ -380,7 +382,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyht
 		return e
 	}
 	if network == "udp" {
-		return relayUDP(w, r, conn, conn.RemoteAddr().String())
+		return relayUDP(w, r, conn, conn.RemoteAddr().String(), bound.interactive)
 	}
 	var upReader io.Reader = r.Body
 	if padUp {
@@ -426,7 +428,7 @@ func (w flushingWriter) Write(p []byte) (int, error) {
 	return n, e
 }
 
-func relayUDP(w http.ResponseWriter, r *http.Request, c net.Conn, addr string) error {
+func relayUDP(w http.ResponseWriter, r *http.Request, c net.Conn, addr string, interactive func()) error {
 	var reader io.Reader = r.Body
 	var writer io.Writer = flushingWriter{w, http.NewResponseController(w)}
 	closeStream := func() { r.Body.Close() }
@@ -471,6 +473,7 @@ func relayUDP(w http.ResponseWriter, r *http.Request, c net.Conn, addr string) e
 	idle := 60 * time.Second
 	if strings.HasSuffix(addr, ":53") {
 		idle = 10 * time.Second
+		interactive = nil
 	}
 	c.SetReadDeadline(time.Now().Add(idle))
 	go func() {
@@ -494,6 +497,9 @@ func relayUDP(w http.ResponseWriter, r *http.Request, c net.Conn, addr string) e
 			return nil
 		}
 		c.SetReadDeadline(time.Now().Add(idle))
+		if interactive != nil && udp.InteractiveSize(n) {
+			interactive()
+		}
 		if e = a.WritePacket(buf[:n]); e != nil {
 			return e
 		}

@@ -143,7 +143,12 @@ func dialTCP(ctx context.Context, addr, name string, raw []byte, roots *x509.Cer
 	return c, nil
 }
 
-func dialQUIC(ctx context.Context, peer *net.UDPAddr, name string, roots *x509.CertPool, protect func(int) bool, pin []byte) (*quic.Conn, func(), func() packetCounters, error) {
+type quicSignals struct {
+	packets     func() packetCounters
+	interactive func()
+}
+
+func dialQUIC(ctx context.Context, peer *net.UDPAddr, name string, roots *x509.CertPool, protect func(int) bool, pin []byte) (*quic.Conn, func(), *quicSignals, error) {
 	family, bind := "udp4", "0.0.0.0:0"
 	if peer.IP.To4() == nil {
 		family, bind = "udp6", "[::]:0"
@@ -173,7 +178,7 @@ func dialQUIC(ctx context.Context, peer *net.UDPAddr, name string, roots *x509.C
 	packets := func() packetCounters {
 		return packetCounters{c.ConnectionStats().PacketsSent, sender.DeclaredLostPackets()}
 	}
-	return c, closeAll, packets, nil
+	return c, closeAll, &quicSignals{packets, sender.MarkInteractive}, nil
 }
 
 func dialEndpoint(ctx context.Context, c Config, dial func(context.Context, netip.AddrPort) (*transportLane, error)) (*transportLane, error) {
@@ -206,21 +211,70 @@ func dialEndpoint(ctx context.Context, c Config, dial func(context.Context, neti
 			return nil, &Error{Interrupted, errors.New("invalid node address")}
 		}
 	}
-	for i, ip := range ips {
+	// Prefer the resolver's order on healthy links. If its first family stalls,
+	// race the other one without opening an unbounded set of sockets. No
+	// CONNECT or application data is submitted until one handshake wins.
+	if len(ips) > 1 {
+		for i := 1; i < len(ips); i++ {
+			if ips[i].Is4() != ips[0].Is4() {
+				ips = append([]netip.Addr(nil), ips...)
+				ips[1], ips[i] = ips[i], ips[1]
+				break
+			}
+		}
+	}
+	if len(ips) == 1 {
+		return dial(ctx, netip.AddrPortFrom(ips[0], uint16(n)))
+	}
+	ctx, cancelRace := context.WithCancel(ctx)
+	defer cancelRace()
+	type result struct {
+		lane *transportLane
+		err  error
+	}
+	results := make(chan result)
+	start := func(i int) {
+		attempt := ctx
+		cancel := func() {}
+		if end, ok := ctx.Deadline(); ok && len(ips)-i > 2 {
+			attempt, cancel = context.WithTimeout(ctx, time.Until(end)/time.Duration((len(ips)-i+1)/2))
+		}
+		go func() {
+			defer cancel()
+			lane, e := dial(attempt, netip.AddrPortFrom(ips[i], uint16(n)))
+			select {
+			case results <- result{lane, e}:
+			case <-ctx.Done():
+				if lane != nil {
+					lane.close()
+				}
+			}
+		}()
+	}
+	start(0)
+	next, active := 1, 1
+	timer := time.NewTimer(200 * time.Millisecond)
+	defer timer.Stop()
+	for active > 0 {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		attempt := ctx
-		cancel := func() {}
-		if end, ok := ctx.Deadline(); ok && len(ips)-i > 1 {
-			attempt, cancel = context.WithTimeout(ctx, time.Until(end)/time.Duration(len(ips)-i))
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+		case r := <-results:
+			active--
+			if r.err == nil || terminalDialError(r.err) {
+				return r.lane, r.err
+			}
+			err = r.err
 		}
-		lane, e := dial(attempt, netip.AddrPortFrom(ip, uint16(n)))
-		cancel()
-		if e == nil || terminalDialError(e) {
-			return lane, e
+		if next < len(ips) && active < 2 {
+			start(next)
+			next++
+			active++
 		}
-		err = e
 	}
 	return nil, err
 }

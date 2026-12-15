@@ -247,18 +247,18 @@ func (h *handler) udp(ctx context.Context, link *transport.Link, out *session.Ou
 				original = out.Target
 			}
 			peer := peers[original]
-			firstDNS := false
+			submitted := false
 			if peer == nil && len(peers) < 64 {
 				dest := original
 				if original == out.OriginalTarget {
 					dest = out.Target
 				}
 				var openErr error
-				firstDNS = dest.Port == 53 && !packet.IsEmpty()
-				if firstDNS {
+				if dest.Port == 53 && !packet.IsEmpty() {
 					peer, openErr = mobile.OpenTunnelDNS(ctx, h.client, dest.NetAddr(), packet.Bytes())
+					submitted = openErr == nil
 				} else {
-					peer, openErr = h.client.OpenUDP(dest.NetAddr())
+					peer, submitted, openErr = mobile.OpenTunnelUDP(ctx, h.client, dest.NetAddr(), packet.Bytes())
 				}
 				if openErr != nil {
 					h.dialError(openErr)
@@ -289,7 +289,7 @@ func (h *handler) udp(ctx context.Context, link *transport.Link, out *session.Ou
 					}(peer, original)
 				}
 			}
-			if peer != nil && !firstDNS {
+			if peer != nil && !submitted {
 				if e := peer.WritePacket(packet.Bytes()); e != nil {
 					peer.Close()
 					delete(peers, original)

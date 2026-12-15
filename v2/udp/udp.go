@@ -17,6 +17,9 @@ const H2FlowHeader = "Nexus-Flow"
 const Path = "/.well-known/masque/udp/"
 const maxUDP = 65507
 
+// Classify by size only. Larger datagrams keep the usual DATAGRAM/MTU policy.
+func InteractiveSize(n int) bool { return n > 0 && n <= 512 }
+
 type Datagrams interface {
 	SendDatagram([]byte) error
 	ReceiveDatagram(context.Context) ([]byte, error)

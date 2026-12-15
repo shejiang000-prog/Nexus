@@ -25,6 +25,7 @@ type transportLane struct {
 	srtt         func() time.Duration
 	minRTT       func() time.Duration
 	packets      func() packetCounters
+	interactive  func()
 	dead         <-chan struct{}
 	usable       func() bool
 	openCtx      context.Context
@@ -44,6 +45,7 @@ type transportLane struct {
 }
 
 type selector struct {
+	reconnect       *reconnectAttempt // protected by mu
 	ctx             context.Context
 	events          chan string
 	mu              sync.Mutex
@@ -120,7 +122,7 @@ func (s *selector) initial() (*transportLane, error) {
 	}
 	const preference = 250 * time.Millisecond
 	start := time.Now()
-	coldAndroid := s.androidVPN && s.lane == nil
+	coldAndroid := s.androidVPN && s.current() == nil
 	var progress atomic.Bool
 	if coldAndroid {
 		ctx = context.WithValue(ctx, coldH3ProgressKey{}, &progress)

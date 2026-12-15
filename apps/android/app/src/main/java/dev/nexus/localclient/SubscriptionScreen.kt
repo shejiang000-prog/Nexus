@@ -77,20 +77,28 @@ internal fun bytes(n: Long): String = when {
     else -> String.format(java.util.Locale.ROOT, "%.0f MB", n / 1048576.0)
 }
 
-internal fun rankedNodes(context: android.content.Context, rows: List<NodeRow>, problems: Map<String,String>? = null): List<NodeRow> {
+internal fun rankedNodes(context: android.content.Context, rows: List<NodeRow>, problems: Map<String,String>? = null,
+                         initialChoice: Boolean = false): List<NodeRow> {
     val store = Subscriptions(context)
     val quality = NodeQuality(context, TunnelService.state.value.physical ?: NodeProbe.physical(context.getSystemService(ConnectivityManager::class.java)))
-    return rows.filter { it.type in CompatEngine.types && store.appearance.getBoolean("auto/"+it.source.id,true) &&
+    // Only the initial choice may include a V2 device. Switching to its app
+    // allowlist requires a new TUN, so keep it out of live Xray alternates.
+    return rows.filter { row ->
+        row.type in CompatEngine.types || (initialChoice && row.type == V2_LINE &&
+            row.node.optString("v2").let { key -> key.startsWith("v2s:") && runCatching { V2Devices.get(context,key) }.getOrNull() != null })
+    }.filter { store.appearance.getBoolean("auto/"+it.source.id,true) &&
         it.source.hasAllowance() && quality.lastProbe(it.favorite)?.let { p -> !p.ok && p.recent(3600000) } != true && (if(problems==null) CompatEngine.problem(it.node)==null else it.favorite !in problems) }.sortedWith(compareByDescending<NodeRow> { store.appearance.getBoolean("pin/"+it.source.id,false) }
             .thenByDescending { quality.score(it.favorite) })
 }
 
 internal fun fastestNode(context: android.content.Context, rows: List<NodeRow>, problems: Map<String,String>? = null): NodeRow? {
-    val eligible=rankedNodes(context,rows,problems)
+    val eligible=rankedNodes(context,rows,problems,initialChoice=true)
     val physical=TunnelService.state.value.physical ?: NodeProbe.physical(context.getSystemService(ConnectivityManager::class.java))
     val quality=NodeQuality(context,physical)
-    return eligible.mapNotNull { row -> quality.lastProbe(row.favorite)?.takeIf { it.ok && it.recent(86400000) }?.let { row to it.ms } }
-        .minByOrNull { it.second }?.first ?: eligible.firstOrNull()
+    return eligible.mapNotNull { row ->
+        val probe = quality.lastProbe(row.favorite) ?: return@mapNotNull null
+        recommendationCost(probe,quality.score(row.favorite))?.let { row to it }
+    }.minByOrNull { it.second }?.first ?: eligible.firstOrNull()
 }
 
 internal fun subscriptionRequest(context: android.content.Context, row: NodeRow, allRows: List<NodeRow>,

@@ -9,6 +9,13 @@ import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 import kotlin.math.abs
 
+// One full success-rate point (0..1000) is worth 200 ms. Bound the impact
+// of older samples so that a large measured latency gap still wins.
+internal fun recommendationCost(probe: ProbeResult, quality: Long, now: Long = System.currentTimeMillis()): Long? {
+    if (!probe.ok || probe.ms < 0 || !probe.recent(86_400_000L, now)) return null
+    return probe.ms + (1000L - quality.coerceIn(0L,1000L)) / 5
+}
+
 internal class NodeQuality(context: Context, network: Network?) {
     private val history = context.getSharedPreferences("node-quality", 0)
     private val caps = network?.let { context.getSystemService(ConnectivityManager::class.java).getNetworkCapabilities(it) }

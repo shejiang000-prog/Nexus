@@ -28,6 +28,15 @@ func TestFirstDNSCapsule(t *testing.T) {
 			var calls atomic.Int32
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n := calls.Add(1)
+				if mode == "h3" {
+					want := "u=0, i"
+					if n == 4 {
+						want = "u=2, i"
+					}
+					if r.Header.Get("Priority") != want {
+						t.Errorf("unexpected priority %q", r.Header.Get("Priority"))
+					}
+				}
 				got := make([]byte, len(frame))
 				if _, err := io.ReadFull(r.Body, got); err != nil || !bytes.Equal(got, frame) {
 					t.Errorf("first frame before response = %x, %v", got, err)
@@ -37,7 +46,7 @@ func TestFirstDNSCapsule(t *testing.T) {
 					w.WriteHeader(http.StatusForbidden)
 					return
 				}
-				if n == 1 {
+				if n == 1 || n == 4 {
 					w.Header().Set("Proxy-Authentication-Info", "Nexus2")
 				}
 				w.Header().Set("Capsule-Protocol", "?1")
@@ -86,7 +95,21 @@ func TestFirstDNSCapsule(t *testing.T) {
 					t.Fatalf("reply = %x, %v", got, err)
 				}
 			}
-			if calls.Load() != 3 {
+			game, err := c.OpenInteractiveUDP(ctx, "game.test:9000", query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := game.ReadPacket()
+			game.Close()
+			if err != nil || !bytes.Equal(got, query) {
+				t.Fatal("missing first game packet", err)
+			}
+			for _, size := range []int{0, 513} {
+				if _, err := c.OpenInteractiveUDP(ctx, "game.test:9000", make([]byte, size)); err == nil {
+					t.Fatal("invalid size accepted")
+				}
+			}
+			if calls.Load() != 4 {
 				t.Fatal("unexpected CONNECT replay")
 			}
 		})
