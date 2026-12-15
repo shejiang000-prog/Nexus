@@ -25,7 +25,6 @@ type transportLane struct {
 	srtt         func() time.Duration
 	minRTT       func() time.Duration
 	packets      func() packetCounters
-	interactive  func()
 	dead         <-chan struct{}
 	usable       func() bool
 	openCtx      context.Context

@@ -167,11 +167,10 @@ func configForProfile(profile Profile) profileConfig {
 }
 
 type bbrSender struct {
-	declaredLost     atomic.Uint64
-	interactiveUntil atomic.Int64
-	rttStats         congestion.RTTStatsProvider
-	clock            Clock
-	pacer            *common.Pacer
+	declaredLost atomic.Uint64
+	rttStats     congestion.RTTStatsProvider
+	clock        Clock
+	pacer        *common.Pacer
 
 	mode bbrMode
 
@@ -522,29 +521,17 @@ func (b *bbrSender) InRecovery() bool {
 	return b.recoveryState != bbrRecoveryStateNotInRecovery
 }
 
-// MarkInteractive is called from the UDP relay, outside the QUIC event loop.
-// Leave the bandwidth estimator running so a quiet association costs nothing.
-func (b *bbrSender) MarkInteractive() {
-	b.interactiveUntil.Store(int64(b.clock.Now().Add(500 * time.Millisecond)))
-}
-
 // GetCongestionWindow implements the SendAlgorithmWithDebugInfos interface.
 func (b *bbrSender) GetCongestionWindow() congestion.ByteCount {
 	if b.mode == bbrModeProbeRtt {
 		return b.probeRttCongestionWindow()
 	}
 
-	window := b.congestionWindow
 	if b.InRecovery() {
-		window = min(window, b.recoveryWindow)
+		return min(b.congestionWindow, b.recoveryWindow)
 	}
-	// During mixed traffic, keep a small margin above the estimated BDP
-	// instead of allowing bulk transfers to build a second RTT of backlog.
-	if until := b.interactiveUntil.Load(); until != 0 && b.mode == bbrModeProbeBw &&
-		b.clock.Now() < monotime.Time(until) && b.bandwidthEstimate() > 0 {
-		window = min(window, b.getTargetCongestionWindow(1.10))
-	}
-	return window
+
+	return b.congestionWindow
 }
 
 func (b *bbrSender) OnCongestionEvent(number congestion.PacketNumber, lostBytes, priorInFlight congestion.ByteCount) {

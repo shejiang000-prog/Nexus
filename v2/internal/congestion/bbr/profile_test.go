@@ -18,25 +18,6 @@ func TestInitialProfile(t *testing.T) {
 type testRTT struct{ congestion.RTTStatsProvider }
 
 func (testRTT) MinRTT() time.Duration { return time.Millisecond }
-
-func TestInteractiveWindow(t *testing.T) {
-	b := NewBbrSender(DefaultClock{}, 1200, ProfileStandard)
-	b.minRtt = 80 * time.Millisecond
-	b.maxBandwidth.Update(Bandwidth(20_000_000), 1)
-	b.congestionWindow = 400000
-	b.MarkInteractive()
-	if b.GetCongestionWindow() != 400000 {
-		t.Fatal("changed startup")
-	}
-	b.mode = bbrModeProbeBw
-	if got := b.GetCongestionWindow(); got != 220000 {
-		t.Fatalf("mixed window %d", got)
-	}
-	b.interactiveUntil.Store(int64(b.clock.Now().Add(-time.Millisecond)))
-	if b.GetCongestionWindow() != 400000 {
-		t.Fatal("did not restore bulk window")
-	}
-}
 func TestDeclaredLostPackets(t *testing.T) {
 	b := NewBbrSender(DefaultClock{}, 1200, ProfileStandard)
 	b.SetRTTStatsProvider(testRTT{})

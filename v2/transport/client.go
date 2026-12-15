@@ -301,7 +301,7 @@ func dialAddress(ctx context.Context, c Config, kind string, peer netip.AddrPort
 		l.usable = h.CanTakeNewRequest
 		l.round = h.RoundTrip
 	} else {
-		q, closeAll, signals, e := dialQUIC(ctx, net.UDPAddrFromAddrPort(peer), name, c.Roots, c.Protect, pin)
+		q, closeAll, packets, e := dialQUIC(ctx, net.UDPAddrFromAddrPort(peer), name, c.Roots, c.Protect, pin)
 		if e != nil {
 			return nil, e
 		}
@@ -311,7 +311,7 @@ func dialAddress(ctx context.Context, c Config, kind string, peer netip.AddrPort
 		l.stats = func() uint64 { return q.ConnectionStats().BytesReceived }
 		l.srtt = func() time.Duration { return q.ConnectionStats().SmoothedRTT }
 		l.minRTT = func() time.Duration { return q.ConnectionStats().MinRTT }
-		l.packets, l.interactive = signals.packets, signals.interactive
+		l.packets = packets
 		export = q.ExportKeyingMaterial
 		l.h3 = (&http3.Transport{MaxResponseHeaderBytes: 262144, EnableDatagrams: true}).NewClientConn(q)
 		l.round = l.h3.RoundTrip
@@ -587,9 +587,6 @@ func (a *Association) ReadPacket() ([]byte, error) {
 	return p, e
 }
 func (a *Association) WritePacket(p []byte) error {
-	if a.l.interactive != nil && !a.dns && udp.InteractiveSize(len(p)) {
-		a.l.interactive()
-	}
 	e := a.a.WritePacket(p)
 	if e == nil {
 		a.l.submit()

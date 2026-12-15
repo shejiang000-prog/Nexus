@@ -143,12 +143,7 @@ func dialTCP(ctx context.Context, addr, name string, raw []byte, roots *x509.Cer
 	return c, nil
 }
 
-type quicSignals struct {
-	packets     func() packetCounters
-	interactive func()
-}
-
-func dialQUIC(ctx context.Context, peer *net.UDPAddr, name string, roots *x509.CertPool, protect func(int) bool, pin []byte) (*quic.Conn, func(), *quicSignals, error) {
+func dialQUIC(ctx context.Context, peer *net.UDPAddr, name string, roots *x509.CertPool, protect func(int) bool, pin []byte) (*quic.Conn, func(), func() packetCounters, error) {
 	family, bind := "udp4", "0.0.0.0:0"
 	if peer.IP.To4() == nil {
 		family, bind = "udp6", "[::]:0"
@@ -178,7 +173,7 @@ func dialQUIC(ctx context.Context, peer *net.UDPAddr, name string, roots *x509.C
 	packets := func() packetCounters {
 		return packetCounters{c.ConnectionStats().PacketsSent, sender.DeclaredLostPackets()}
 	}
-	return c, closeAll, &quicSignals{packets, sender.MarkInteractive}, nil
+	return c, closeAll, packets, nil
 }
 
 func dialEndpoint(ctx context.Context, c Config, dial func(context.Context, netip.AddrPort) (*transportLane, error)) (*transportLane, error) {
