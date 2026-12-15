@@ -195,32 +195,40 @@ internal object NodeProbe {
 
     private const val V2_PROBE_SITE = "cp.cloudflare.com"
 
+    /** Like [probe]: a site that refuses the node's IP (Cloudflare answers some with 403) falls back to the next. */
     private fun v2Request(node: V2Node, network: android.net.Network, holder: java.util.concurrent.atomic.AtomicReference<mobile.Client?>): ProbeResult {
         val client = mobile.Mobile.startPinned(node.authority, node.endpoint, "auto", node.ca, node.deviceIdBytes, null, node.signer(),
             mobile.Protector { fd -> runCatching { ParcelFileDescriptor.fromFd(fd).use { network.bindSocket(it.fileDescriptor) }; true }.getOrDefault(false) },
             mobile.Resolver { host -> network.getAllByName(host).joinToString(",") { it.hostAddress!! } }, null, node.pin)
         holder.set(client)
-        val stream = client.dialTCP("$V2_PROBE_SITE:80", null)
-        try {
-            val request = "HEAD /generate_204 HTTP/1.1\r\nHost: $V2_PROBE_SITE\r\nUser-Agent: Nexus\r\n\r\n".toByteArray()
-            fun status(): Int {
-                val head = StringBuilder()
-                while (!head.contains("\r\n\r\n")) {
-                    val chunk = stream.read(16384)
-                    if (chunk.isEmpty() || head.length > 65536) throw ConnectException()
-                    head.append(String(chunk, Charsets.ISO_8859_1))
+        val details = mutableListOf<String>()
+        for (site in sites) {
+            val stream = client.dialTCP("${site.host}:80", null)
+            try {
+                val request = "HEAD ${site.path} HTTP/1.1\r\nHost: ${site.host}\r\nUser-Agent: Nexus\r\n\r\n".toByteArray()
+                fun status(): Int {
+                    val head = StringBuilder()
+                    while (!head.contains("\r\n\r\n")) {
+                        val chunk = stream.read(16384)
+                        if (chunk.isEmpty() || head.length > 65536) throw ConnectException()
+                        head.append(String(chunk, Charsets.ISO_8859_1))
+                    }
+                    return head.toString().substringAfter(' ').take(3).toIntOrNull() ?: throw ConnectException()
                 }
-                return head.toString().substringAfter(' ').take(3).toIntOrNull() ?: throw ConnectException()
-            }
-            val start = SystemClock.elapsedRealtime()
-            stream.write(request)
-            if (status() != 204) return ProbeResult(-1, "测试地址不可达", "$V2_PROBE_SITE · 测试地址不可达")
-            val total = SystemClock.elapsedRealtime() - start
-            val again = SystemClock.elapsedRealtime()
-            stream.write(request)
-            val rtt = if (status() == 204) SystemClock.elapsedRealtime() - again else total
-            return ProbeResult(rtt, "", "$V2_PROBE_SITE · HTTP 204 · $rtt ms（首次连接 $total ms）")
-        } finally { runCatching { stream.close() } }
+                val start = SystemClock.elapsedRealtime()
+                stream.write(request)
+                val first = status()
+                if (first != site.expected) { details += "${site.host} · HTTP $first"; continue }
+                val total = SystemClock.elapsedRealtime() - start
+                val again = SystemClock.elapsedRealtime()
+                stream.write(request)
+                val rtt = if (status() == site.expected) SystemClock.elapsedRealtime() - again else total
+                details += "${site.host} · HTTP $first · $rtt ms（首次连接 $total ms）"
+                return ProbeResult(rtt, "", details.joinToString("\n"))
+            } finally { runCatching { stream.close() } }
+        }
+        details += "测试地址不可达"
+        return ProbeResult(-1, "测试地址不可达", details.joinToString("\n"))
     }
 
     private suspend fun probe(port: Int, token: String, targets: List<ProbeSite>, factory: SSLSocketFactory): ProbeResult {
