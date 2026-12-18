@@ -165,10 +165,16 @@ class TunnelService : VpnService() {
                 .putBoolean("always-on", android.os.Build.VERSION.SDK_INT >= 29 && isAlwaysOn()).apply()
             selected = plan
             state.value = TunnelState(vpn = true, waiting = true, node = plan.node)
+            // Android 12+ tells us which physical network the system itself has chosen. Follow it:
+            // when Wi-Fi turns bad but stays connected (and often still "validated"), the system
+            // moves to mobile data while Wi-Fi would still win any ranking of our own, and every
+            // app would then be stuck on the dead Wi-Fi until the user turned Nexus off.
+            val followSystem = android.os.Build.VERSION.SDK_INT >= 31
             val observer = object : ConnectivityManager.NetworkCallback() {
                 private val candidates = linkedMapOf<Network, Int>()
-                private fun selectNetwork() {
-                    val next = candidates.maxByOrNull { it.value }?.key
+                private var best: Network? = null
+                private fun selectNetwork() = selectNetwork(if (followSystem) best else candidates.maxByOrNull { it.value }?.key)
+                private fun selectNetwork(next: Network?) {
                     if (callback !== this || next == network) return
                     cancelWorker()
                     failures = 0
@@ -179,8 +185,14 @@ class TunnelService : VpnService() {
                         manager.notify(1, notification("等待网络恢复"))
                     }
                 }
+                override fun onAvailable(available: Network) {
+                    if (!followSystem) return
+                    best = available
+                    selectNetwork()
+                }
                 override fun onCapabilitiesChanged(available: Network, capabilities: NetworkCapabilities) {
-                    // Prefer a validated, unmetered physical path; a private LAN may be unvalidated.
+                    if (followSystem) return
+                    // Before Android 12: prefer a validated, unmetered physical path; a private LAN may be unvalidated.
                     val verified = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     val unmetered = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                     candidates[available] = (if (verified) 2 else 0) + (if (unmetered) 1 else 0)
@@ -188,13 +200,16 @@ class TunnelService : VpnService() {
                 }
                 override fun onLost(lost: Network) {
                     candidates.remove(lost)
+                    // The previous best may be reported lost after its successor became available.
+                    if (lost == best) best = null
                     selectNetwork()
                 }
             }
             callback = observer
             val physical = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
-            connectivity.registerNetworkCallback(physical, observer, main)
+            if (followSystem) connectivity.registerBestMatchingNetworkCallback(physical, observer, main)
+            else connectivity.registerNetworkCallback(physical, observer, main)
         } catch (_: Exception) {
             state.value = TunnelState(error = "无法建立 VPN，请检查系统授权后重试")
             disconnect()
