@@ -82,6 +82,10 @@ internal object V2Devices {
     private val enc = Base64.getEncoder()
     private val dec = Base64.getDecoder()
 
+    private val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    // StrongBox may handle only a few operations at once, so lines enrolling together take turns.
+    private val hardware = Any()
+
     val revision = kotlinx.coroutines.flow.MutableStateFlow(0L)
 
     @Synchronized
@@ -109,7 +113,7 @@ internal object V2Devices {
 
     // The pending record contains only a request ID. A lost reply retries the same proof
     // identity with a fresh TLS exporter. The invitation bearer is never written to disk.
-    @Synchronized
+    // Locked per device, so a subscription can enroll all its lines at once.
     fun enroll(context: Context, invite: V2Invite, endpoint: String = invite.authority, ca: ByteArray = byteArrayOf(), subscription: Boolean = false): V2Node {
         // A subscription's V2 line gets a device of its own ("v2s:"), kept out of the owner's
         // node list. Its pin is part of the key, so a node that comes back with a new
@@ -117,13 +121,17 @@ internal object V2Devices {
         val key = if (subscription) "v2s:" + java.security.MessageDigest.getInstance("SHA-256")
             .digest((invite.value.localID() + "\u0000" + enc.encodeToString(invite.pin)).toByteArray())
             .joinToString("") { "%02x".format(it) } else "v2:" + invite.value.localID()
+        return synchronized(locks.computeIfAbsent(key) { Any() }) { enroll(context, invite, endpoint, ca, subscription, key) }
+    }
+
+    private fun enroll(context: Context, invite: V2Invite, endpoint: String, ca: ByteArray, subscription: Boolean, key: String): V2Node {
         get(context, key)?.let {
             if (!it.pin.contentEquals(invite.pin)) throw V2Failure(2)
             return it
         }
         val prefs = prefs(context)
         val store = keyStore()
-        if (!store.containsAlias(key)) makeKey(context, key)
+        if (!store.containsAlias(key)) synchronized(hardware) { makeKey(context, key) }
         val privateKey = store.getKey(key, null) as? PrivateKey ?: error("设备密钥不可用")
         val pub = store.getCertificate(key).publicKey as ECPublicKey
         val xb = pub.w.affineX.toByteArray()
@@ -143,7 +151,7 @@ internal object V2Devices {
             (if (':' in ip) "[$ip]" else ip) + ":" + invite.authority.substringAfterLast(':')
         } else endpoint
         val result = try {
-            Enrollment.redeem(invite.value, dial, ca, request, compressed) { message -> sign(privateKey, message) }
+            Enrollment.redeem(invite.value, dial, ca, request, compressed) { message -> synchronized(hardware) { sign(privateKey, message) } }
         } catch (e: Exception) {
             if (mobile.Mobile.errorCode(e) == 2) throw V2Failure(2)
             throw e

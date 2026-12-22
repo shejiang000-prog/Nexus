@@ -266,6 +266,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
     fun importAndTest(value: String) {
         adding=false
         if (onV2Link(value.trim())) {input=""; return}
+        if (busy) return
         val name=label.trim().ifEmpty { "机场订阅" }
         update {
             val source=store.import(name,value)
@@ -279,6 +280,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
             SubscriptionRefresh.testImported(context,source.id)
             android.os.Handler(android.os.Looper.getMainLooper()).post(onImported)
         }
+        message="正在添加订阅，马上就好…"
         input=""
     }
     val scan = rememberLauncherForActivityResult(com.journeyapps.barcodescanner.ScanContract()) {

@@ -312,6 +312,7 @@ class MainActivity : ComponentActivity() {
                 text={Text("来自 "+(runCatching { Uri.parse(link).host }.getOrNull() ?: "剪贴板")+"。添加后会测一遍节点速度，你再挑一个用。")},
                 confirmButton={PrimaryAction({
                     foundSource=null
+                    message="正在添加订阅，马上就好…"
                     scope.launch {
                         runCatching { withContext(Dispatchers.IO) { store.import(foundName.ifBlank { "机场订阅" },link) } }.onSuccess { source ->
                             choose("auto"); SubscriptionRefresh.testImported(this@MainActivity,source.id)

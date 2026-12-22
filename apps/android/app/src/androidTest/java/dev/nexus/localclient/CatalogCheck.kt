@@ -302,6 +302,7 @@ class CatalogCheck : Instrumentation() {
         var status = Activity.RESULT_CANCELED
         try {
             when (args.getString("mode")) {
+                "import-speed" -> importSpeedCheck(result)
                 "legacy-cleanup" -> {
                     check(BuildConfig.DEBUG && targetContext.packageName != "dev.nexus.android")
                     val ctx = object : android.content.ContextWrapper(targetContext) {

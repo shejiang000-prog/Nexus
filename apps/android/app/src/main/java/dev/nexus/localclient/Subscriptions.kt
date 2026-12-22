@@ -34,6 +34,13 @@ private val fetchTimeouts = java.util.concurrent.ScheduledThreadPoolExecutor(1) 
     Thread(task,"Nexus subscription timeout").apply {isDaemon=true}
 }.apply {removeOnCancelPolicy=true}
 
+private val enrollers = java.util.concurrent.ThreadPoolExecutor(12, 12, 30, java.util.concurrent.TimeUnit.SECONDS,
+    java.util.concurrent.LinkedBlockingQueue()) { task ->
+    Thread(task,"Nexus line enrollment").apply {isDaemon=true}
+}.apply {allowCoreThreadTimeOut(true)}
+/** How long an import waits for its V2 lines. Slower ones are filled in after it is saved. */
+private const val ENROLL_WAIT_MS = 3000L
+
 private const val MAX_BYTES = 512 * 1024
 private val protocols = setOf("vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "tuic", "anytls")
 
@@ -183,19 +190,41 @@ class Subscriptions(context: Context, private val download: ((String) -> Pair<St
         val nodes = parse(content)
         // Enroll each V2 line once; later updates find the same device at once. A line the
         // panel turns away (plan over) stays unavailable until an update enrolls it.
-        for (i in 0 until nodes.length()) {
-            val n = nodes.getJSONObject(i)
-            if (n.optString("type") != V2_LINE) continue
-            runCatching { V2Devices.enroll(app, V2Invite.parse(n.getString("config")), subscription = true).key }
-                .onSuccess { n.put("v2", it) }
+        // All lines enroll together: one slow or dead node must not hold up the others.
+        val enrolling = (0 until nodes.length()).map(nodes::getJSONObject).filter { it.optString("type") == V2_LINE }.map { n ->
+            val config = n.getString("config")
+            n to java.util.concurrent.CompletableFuture.supplyAsync({ V2Devices.enroll(app, V2Invite.parse(config), subscription = true).key }, enrollers)
         }
-        synchronized(SubscriptionRefresh) {
+        val deadline = android.os.SystemClock.elapsedRealtime() + ENROLL_WAIT_MS
+        val late = enrolling.filter { (n, job) ->
+            try {
+                n.put("v2", job.get((deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0), java.util.concurrent.TimeUnit.MILLISECONDS))
+                false
+            } catch (_: java.util.concurrent.TimeoutException) { true } catch (_: java.util.concurrent.ExecutionException) { false }
+        }
+        val saved = synchronized(SubscriptionRefresh) {
             if (previous != null) {
                 check(inUse || previous.id !in SubscriptionRefresh.protectedSources)
                 check(get(previous.id).updated == previous.updated)
             }
-            return Subscription(previous?.id ?: UUID.randomUUID().toString(), label.trim(), url, nodes, usage,
+            Subscription(previous?.id ?: UUID.randomUUID().toString(), label.trim(), url, nodes, usage,
                 maxOf(System.currentTimeMillis(), (previous?.updated ?: 0) + 1)).also(::save)
+        }
+        for ((n, job) in late) job.thenAccept { ready(saved.id, n.getString("config"), it) }
+        return saved
+    }
+
+    /** Marks a line that finished enrolling after its subscription was saved. */
+    private fun ready(id: String, config: String, device: String) {
+        synchronized(SubscriptionRefresh) {
+            // Removed meanwhile, or an update already filled it in.
+            val source = runCatching { get(id) }.getOrNull() ?: return
+            val lines = (0 until source.nodes.length()).map(source.nodes::getJSONObject)
+                .filter { it.optString("type") == V2_LINE && it.optString("config") == config && !it.has("v2") }
+            if (lines.isEmpty()) return
+            for (line in lines) line.put("v2", device)
+            save(source)
+            SubscriptionRefresh.revision.value++
         }
     }
 
