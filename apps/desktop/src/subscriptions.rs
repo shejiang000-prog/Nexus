@@ -119,7 +119,7 @@ pub(super) async fn subscriptions(request: Request<'_>) -> Result<Vec<Subscripti
             let port = super::connection_port();
             format!(r#"{{"action":"import_subscription","url":{url},"proxyPort":{port}}}"#)
         }
-        Some(action @ ("update_subscription" | "remove_subscription")) => {
+        Some(action @ ("update_subscription" | "remove_subscription" | "copy_subscription")) => {
             let id = body["id"]
                 .as_str()
                 .filter(|id| valid_id(id))

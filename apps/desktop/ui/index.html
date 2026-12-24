@@ -128,7 +128,14 @@
         <button type="button" class="btn small refresh" title="每小时会自动更新；点这里马上重新获取节点、剩余流量和到期时间"><svg class="icon"><use href="#i-refresh"/></svg><span class="refresh-label">更新</span></button>
         <button type="button" class="icon-btn delete" aria-label="删除订阅"><svg class="icon"><use href="#i-trash"/></svg></button>
       </div>
-      <div class="sub-body"><div class="group-nodes" role="radiogroup"></div></div>
+      <div class="sub-body"><div class="sub-inner">
+        <div class="sub-tools">
+          <button type="button" class="btn small fastest" title="测一遍，自动选中延迟最低的节点"><svg class="icon"><use href="#i-bolt"/></svg>选最快</button>
+          <button type="button" class="btn small copy-link" title="链接里有你的账号，别发给不信任的人"><svg class="icon"><use href="#i-copy"/></svg><span class="copy-label">复制订阅链接</span></button>
+          <small class="sub-note" role="status"></small>
+        </div>
+        <div class="group-nodes" role="radiogroup"></div>
+      </div></div>
     </div>
   </template>
   <template id="node-template">

@@ -52,6 +52,32 @@ func TestSubscriptionStore(t *testing.T) {
 			t.Fatal("subscription secret appeared outside DPAPI")
 		}
 	}
+	copied := ""
+	system := copySecret
+	copySecret = func(text string) error { copied = text; return nil }
+	defer func() { copySecret = system }()
+	views, err = manageSubscriptions("copy_subscription", "", view.ID)
+	if public, _ := json.Marshal(views); err != nil || copied != sourceURL || bytes.Contains(public, []byte("synthetic-feed-token")) {
+		t.Fatal("copy did not keep the address on the clipboard only")
+	}
+	if _, err := manageSubscriptions("copy_subscription", "", newSourceID()); err != errSubChanged {
+		t.Fatal("copied an unknown subscription")
+	}
+	local, err := manageSubscriptions("import_subscription", link, "")
+	if err != nil || len(local) != 2 {
+		t.Fatal("local import failed")
+	}
+	for _, v := range local {
+		if v.ID == view.ID {
+			continue
+		}
+		if _, err := manageSubscriptions("copy_subscription", "", v.ID); err != errSubFormat {
+			t.Fatal("copied nodes that have no address")
+		}
+		if _, err := manageSubscriptions("remove_subscription", "", v.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
 	version.Store(1)
 	views, err = manageSubscriptions("update_subscription", "", view.ID)
 	if err != nil || len(views) != 1 || len(views[0].Nodes) != 2 || views[0].Nodes[0].ID != view.Nodes[0].ID {

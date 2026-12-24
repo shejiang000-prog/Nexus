@@ -296,7 +296,10 @@ function showLatency(element, value) {
   }
 }
 async function probe(button, target) {
-  if (button.classList.contains("spinning") || !invoke) return;
+  if (!invoke || button.classList.contains("spinning") || button.closest(".sub")?.querySelector(".probe.spinning, .fastest.spinning")) return false;
+  const status = button.closest(".sub")?.querySelector(".sub-note") || $("sub-feedback");
+  status.textContent = "";
+  status.classList.remove("error");
   const keys = target.v2 ? ["v2"] : catalog.find(sub => sub.id === target.subscriptionId)?.nodes.map(node => target.subscriptionId + ":" + node[0]) || [];
   for (const key of keys) latency.set(key, "testing");
   button.classList.add("spinning");
@@ -305,15 +308,40 @@ async function probe(button, target) {
     const results = await invoke("probe_nodes", target);
     for (const key of keys) latency.delete(key);
     for (const [id, ms] of results) latency.set(target.v2 ? "v2" : target.subscriptionId + ":" + id, ms);
+    return true;
   } catch (err) {
     for (const key of keys) latency.delete(key);
-    const status = $("sub-feedback");
     status.textContent = messages[err] || messages.probe_unsupported;
     status.classList.add("error");
+    return false;
   } finally {
     button.classList.remove("spinning");
     render();
   }
+}
+// Tests a subscription and picks the node with the lowest latency; while connected this
+// switches to it, like a click on the node. Only ever runs on the user's click.
+async function pickFastest(button, subId) {
+  const status = button.closest(".sub").querySelector(".sub-note");
+  const say = (text, error) => { status.textContent = text; status.classList.toggle("error", error); };
+  if (!await probe(button, {subscriptionId:subId})) return;
+  const time = node => latency.get(subId + ":" + node[0]);
+  const tested = (catalog.find(sub => sub.id === subId)?.nodes || []).filter(node => typeof time(node) === "number");
+  if (!tested.length) { say("节点都没测通，没有更换节点", true); return; }
+  const best = tested.reduce((a, b) => time(b) < time(a) ? b : a);
+  const live = connected(snapshot[0]);
+  if (busy || subBusy || (running(snapshot[0]) && !live)) { say("刚才正在连接或更新，没有更换节点，再点一次试试", true); return; }
+  if (live && !(source === "subscription" && chosenSub === subId && chosenNode === best[0])) switchTo(subId, best[0]);
+  else if (!live) { pick(subId, best[0]); localError = ""; render(); }
+  say("已选延迟最低的：" + best[1] + " · " + time(best) + " ms", false);
+}
+async function copyLink(button, subId) {
+  const label = button.querySelector(".copy-label");
+  try {
+    await invoke("subscriptions", {action:"copy_subscription", id:subId});
+    label.textContent = "已复制";
+  } catch { label.textContent = "没复制成功，再点一次"; }
+  setTimeout(() => { label.textContent = "复制订阅链接"; }, 1800);
 }
 document.querySelector('[data-probe="v2"]').addEventListener("click", event => probe(event.currentTarget, {v2:true}));
 
@@ -475,6 +503,9 @@ function nodeControls() {
     // Updating runs in its own core process, so it never touches a running connection.
     group.querySelector(".refresh").hidden = !sub?.refreshable;
     group.querySelector(".refresh").disabled = subBusy;
+    group.querySelector(".copy-link").hidden = !sub?.refreshable;
+    group.querySelector(".fastest").hidden = !(sub?.nodes.length > 1);
+    group.querySelector(".fastest").disabled = subBusy || busy || (active && !connected(snapshot[0]));
     group.querySelector(".delete").disabled = subBusy || inUse;
     for (const node of group.querySelectorAll(".node")) {
       node.setAttribute("aria-checked", String(source === "subscription" && sub?.id === chosenSub && node.dataset.id === chosenNode));
@@ -539,6 +570,8 @@ function showGroups() {
     group.querySelector(".sub-toggle").addEventListener("click", () => setOpen(group, !group.classList.contains("open")));
     setOpen(group, openSubs.has(sub.id));
     group.querySelector(".probe").addEventListener("click", event => { setOpen(group, true); probe(event.currentTarget, {subscriptionId:sub.id}); });
+    group.querySelector(".fastest").addEventListener("click", event => pickFastest(event.currentTarget, sub.id));
+    group.querySelector(".copy-link").addEventListener("click", event => copyLink(event.currentTarget, sub.id));
     group.querySelector(".refresh").addEventListener("click", () => manage("update_subscription", {id:sub.id}));
     group.querySelector(".delete").addEventListener("click", () => {
       deletingId = sub.id;

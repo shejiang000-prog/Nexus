@@ -269,7 +269,7 @@ func manageSubscriptions(action, input, id string) ([]sourceView, error) {
 		if err != nil {
 			return nil, err
 		}
-	case "subscriptions", "remove_subscription":
+	case "subscriptions", "remove_subscription", "copy_subscription":
 	default:
 		return nil, errSubFormat
 	}
@@ -292,6 +292,18 @@ func manageSubscriptions(action, input, id string) ([]sourceView, error) {
 			}
 			if s.Revision != revision {
 				return errSubChanged
+			}
+		case "copy_subscription":
+			// The address goes straight to the clipboard; the window never sees it.
+			s, err := loadSource(dir, id)
+			if err != nil {
+				return err
+			}
+			if s.URL == "" {
+				return errSubFormat
+			}
+			if err := copySecret(s.URL); err != nil {
+				return err
 			}
 		case "remove_subscription":
 			if !validSourceID(id) {

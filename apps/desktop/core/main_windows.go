@@ -334,7 +334,7 @@ func command() (result string) {
 			return "invalid_request"
 		}
 		return probeNodes(req.SubscriptionID)
-	case "subscriptions", "import_subscription", "update_subscription", "remove_subscription":
+	case "subscriptions", "import_subscription", "update_subscription", "remove_subscription", "copy_subscription":
 		return subscriptionCommand(req.Action, req.URL, req.ID)
 	case "identity":
 		label, alias, err := currentIdentity()

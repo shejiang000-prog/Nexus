@@ -243,6 +243,15 @@ input[type=password]:focus { outline: none; background: var(--glass-strong); bor
 .chip.warn { background: rgba(255,224,138,.3); color: #FFF3C4; }
 .sub-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .35s var(--ease); }
 .sub.open .sub-body { grid-template-rows: 1fr; }
+.sub-inner { min-height: 0; overflow: hidden; }
+.sub-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 2px 10px 10px; }
+.sub-tools:not(:has(.btn:not([hidden]), .sub-note:not(:empty))) { display: none; }
+.sub-note { min-width: 0; color: #fff; font-size: 12px; overflow-wrap: anywhere; }
+.sub-note:empty { display: none; }
+.sub-note.error { font-weight: 600; }
+.sub-tools .btn { gap: 4px; }
+.sub-tools .icon { width: 13px; height: 13px; stroke-width: 2.4; }
+.sub-tools .fastest.spinning .icon { animation: zap .7s ease-in-out infinite; }
 .sub .group-nodes { min-height: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
 .sub.open .group-nodes { border-top: 1px solid rgba(255,255,255,.16); }
 .sub .node { text-shadow: 0 1px 6px rgba(10,20,80,.25); }
