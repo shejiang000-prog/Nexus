@@ -110,6 +110,7 @@ func runSubscription(sourceID, nodeID, mode string, packets *packetSession) stri
 		return "routing"
 	}
 	defer instance.Close()
+	appRouting.connect()
 
 	// RAW/REALITY/TLS and Hysteria perform their transport handshake here.
 	// Some HTTP stream transports connect lazily, so check the endpoint's
@@ -151,7 +152,9 @@ func runSubscription(sourceID, nodeID, mode string, packets *packetSession) stri
 			return "tun_session"
 		case <-ticker.C:
 			traffic.publish()
-			packets.networkChanged()
+			if packets.networkChanged() {
+				appRouting.refreshNetwork()
+			}
 		}
 	}
 }

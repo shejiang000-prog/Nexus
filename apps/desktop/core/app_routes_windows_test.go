@@ -47,9 +47,9 @@ func testAppRoutes(t *testing.T) *appRoutes {
 		t.Fatal("valid rules refused")
 	}
 	built := 0
-	a, code := buildAppRoutes(rules, testSub, otherNode, func(sub, node, tag string) (*core.OutboundHandlerConfig, string) {
+	a, code := buildAppRoutes(rules, testSub, otherNode, func(sub, node, tag string) (*core.OutboundHandlerConfig, string, string) {
 		built++
-		return &core.OutboundHandlerConfig{Tag: tag, ProxySettings: serial.ToTypedMessage(&freedom.Config{})}, ""
+		return &core.OutboundHandlerConfig{Tag: tag, ProxySettings: serial.ToTypedMessage(&freedom.Config{})}, "", ""
 	})
 	if code != "" || a == nil || built != 2 || len(a.outbounds) != 2 {
 		t.Fatalf("built %d outbounds, code %q", built, code)

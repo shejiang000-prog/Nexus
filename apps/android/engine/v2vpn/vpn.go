@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	mobile "github.com/xtls/libxray/nexusmobile"
 	"github.com/xtls/xray-core/common"
@@ -26,7 +27,9 @@ type Session struct {
 }
 
 type handler struct {
+	tag    string
 	client *mobile.Client
+	line   *Line // set instead of client when the line may still be connecting
 	ctx    context.Context
 	cancel context.CancelFunc
 	code   atomic.Int32
@@ -53,7 +56,7 @@ func StartWithSetup(cfg *core.Config, client *mobile.Client, setup func(*core.In
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	manager := instance.GetFeature(outbound.ManagerType()).(outbound.Manager)
-	h := &handler{client: client, ctx: ctx, cancel: cancel}
+	h := &handler{tag: "selected", client: client, ctx: ctx, cancel: cancel}
 	if old := manager.GetDefaultHandler(); old == nil || old.Tag() != h.Tag() {
 		err = errors.New("missing V2 default outbound")
 	} else {
@@ -82,11 +85,70 @@ func StartWithSetup(cfg *core.Config, client *mobile.Client, setup func(*core.In
 func (s *Session) Stop()            { s.instance.Close() }
 func (s *Session) ErrorCode() int32 { return s.handler.code.Swap(0) }
 
-func (*handler) Tag() string                          { return "selected" }
+func (h *handler) Tag() string                        { return h.tag }
 func (*handler) Start() error                         { return nil }
 func (h *handler) Close() error                       { h.cancel(); return nil }
 func (*handler) SenderSettings() *serial.TypedMessage { return nil }
 func (*handler) ProxySettings() *serial.TypedMessage  { return nil }
+
+// A Line is one more V2 connection beside the default outbound, for the traffic routed to its
+// tag. It can come up after the instance has started; until then its flows wait a little.
+type Line struct {
+	tag    string
+	mu     sync.Mutex
+	client *mobile.Client
+	ready  chan struct{} // closed while client is set
+}
+
+// How long a new flow waits for a line that is still connecting.
+const lineWait = 10 * time.Second
+
+func NewLine(tag string) *Line { return &Line{tag: tag, ready: make(chan struct{})} }
+
+// Install adds the line's outbound. The default outbound must already be there.
+func (l *Line) Install(instance *core.Instance) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	manager := instance.GetFeature(outbound.ManagerType()).(outbound.Manager)
+	if err := manager.AddHandler(ctx, &handler{tag: l.tag, line: l, ctx: ctx, cancel: cancel}); err != nil {
+		cancel()
+		return err
+	}
+	return nil
+}
+
+// Use sets the connection the line's flows take; nil makes new flows wait again.
+func (l *Line) Use(client *mobile.Client) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.client != nil {
+		l.ready = make(chan struct{})
+	}
+	if l.client = client; client != nil {
+		close(l.ready)
+	}
+}
+
+func (l *Line) wait(ctx, closed context.Context) *mobile.Client {
+	timeout := time.NewTimer(lineWait)
+	defer timeout.Stop()
+	for {
+		l.mu.Lock()
+		client, ready := l.client, l.ready
+		l.mu.Unlock()
+		if client != nil {
+			return client
+		}
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return nil
+		case <-closed.Done():
+			return nil
+		case <-timeout.C:
+			return nil
+		}
+	}
+}
 
 func (h *handler) dialError(err error) {
 	code := mobile.ErrorCode(err)
@@ -136,12 +198,18 @@ func (h *handler) Dispatch(ctx context.Context, link *transport.Link) {
 	out := outs[len(outs)-1]
 	defer common.Interrupt(link.Reader)
 	defer common.Close(link.Writer)
+	client := h.client
+	if h.line != nil {
+		if client = h.line.wait(ctx, h.ctx); client == nil {
+			return
+		}
+	}
 	if out.Target.Network == xnet.Network_UDP {
-		h.udp(ctx, link, out)
+		h.udp(ctx, client, link, out)
 		return
 	}
 	initial, tail, readErr := initialTCP(link.Reader)
-	stream, err := h.client.DialTCP(out.Target.NetAddr(), initial)
+	stream, err := client.DialTCP(out.Target.NetAddr(), initial)
 	if err != nil {
 		buf.ReleaseMulti(tail)
 		h.dialError(err)
@@ -178,7 +246,7 @@ func (h *handler) Dispatch(ctx context.Context, link *transport.Link) {
 	}
 }
 
-func (h *handler) udp(ctx context.Context, link *transport.Link, out *session.Outbound) {
+func (h *handler) udp(ctx context.Context, client *mobile.Client, link *transport.Link, out *session.Outbound) {
 	// The TUN groups UDP by source socket, while V2 associations have fixed destinations.
 	// Keep independent associations, including for apps querying several servers from one socket.
 	peers := map[xnet.Destination]*mobile.Association{}
@@ -255,10 +323,10 @@ func (h *handler) udp(ctx context.Context, link *transport.Link, out *session.Ou
 				}
 				var openErr error
 				if dest.Port == 53 && !packet.IsEmpty() {
-					peer, openErr = mobile.OpenTunnelDNS(ctx, h.client, dest.NetAddr(), packet.Bytes())
+					peer, openErr = mobile.OpenTunnelDNS(ctx, client, dest.NetAddr(), packet.Bytes())
 					submitted = openErr == nil
 				} else {
-					peer, submitted, openErr = mobile.OpenTunnelUDP(ctx, h.client, dest.NetAddr(), packet.Bytes())
+					peer, submitted, openErr = mobile.OpenTunnelUDP(ctx, client, dest.NetAddr(), packet.Bytes())
 				}
 				if openErr != nil {
 					h.dialError(openErr)

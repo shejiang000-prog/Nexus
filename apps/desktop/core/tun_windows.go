@@ -166,6 +166,9 @@ func (s *packetSession) setup(instance *core.Instance, mode string) error {
 	return s.setupWith(instance, mode, openTunSession)
 }
 func (s *packetSession) setupWith(instance *core.Instance, mode string, open func(string) (io.ReadWriteCloser, error)) error {
+	if err := appRouting.install(instance); err != nil {
+		return err
+	}
 	if mode == "split" {
 		physical := dialPhysicalDNS
 		if s != nil {

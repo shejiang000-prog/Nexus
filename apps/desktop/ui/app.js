@@ -46,7 +46,6 @@ const messages = {
   missing: "程序文件不完整，请重新安装 Nexus。",
   routing: "分流规则加载失败，请重新安装 Nexus。",
   app_node: "「分软件节点」里选的节点已经不在订阅里了，去设置里重新选一个。",
-  app_v2: "「分软件节点」暂时不能选专线，去设置里换一个节点。",
   subscription_account: "节点没有放行这台电脑，可能套餐到期或流量用完了。续费后更新一下订阅再试。",
   busy: "先断开连接，再退出私人节点。",
   switch_slow: "旧连接没能及时断开，过几秒再点一次节点。",
@@ -648,7 +647,13 @@ function showApps() {
       select.append(group);
     }
     select.value = node ? node.subId + ":" + node.nodeId : "";
-    select.addEventListener("change", () => { appNodes[entry.id] = select.value; saveAppNodes(); appControls(); });
+    select.addEventListener("change", () => {
+      appNodes[entry.id] = select.value;
+      saveAppNodes();
+      row.querySelector("small").textContent = entry.hint;
+      row.querySelector("small").classList.remove("warn");
+      appControls();
+    });
     const remove = row.querySelector(".delete");
     remove.hidden = !entry.custom;
     remove.addEventListener("click", () => { delete appNodes[entry.id]; saveAppNodes(); showApps(); });

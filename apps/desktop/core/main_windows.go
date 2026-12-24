@@ -231,6 +231,7 @@ func runV2(invite, mode string, packets *packetSession, subscription bool) error
 		return err
 	}
 	defer session.Stop()
+	appRouting.connect()
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	last := ""
@@ -240,6 +241,7 @@ func runV2(invite, mode string, packets *packetSession, subscription bool) error
 	for {
 		if packets.networkChanged() {
 			client.RefreshNetwork()
+			appRouting.refreshNetwork()
 			reconnecting = true
 			if last != "" {
 				fmt.Println("connecting")

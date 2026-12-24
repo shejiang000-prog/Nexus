@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/xtls/libxray/subscriptions"
+	"github.com/xtls/libxray/v2vpn"
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common/geodata"
 	xnet "github.com/xtls/xray-core/common/net"
@@ -32,6 +33,7 @@ type appRule struct {
 
 type appRoutes struct {
 	outbounds []*core.OutboundHandlerConfig
+	lines     []*v2Line
 	rules     []*router.RoutingRule
 	// Program name (lowercase, without .exe) -> outbound tag.
 	apps map[string]string
@@ -100,31 +102,32 @@ func validAppRules(rules []appRule) bool {
 	return true
 }
 
-// newAppRoutes builds one outbound per distinct node. A rule for the node already in use
+// newAppRoutes builds one outbound (or V2 line) per distinct node. A rule for the node already in use
 // adds nothing: that traffic already leaves through it.
 func newAppRoutes(rules []appRule, mainSub, mainNode string) (*appRoutes, string) {
 	return buildAppRoutes(rules, mainSub, mainNode, subscriptionOutbound)
 }
 
-func subscriptionOutbound(sub, node, tag string) (*core.OutboundHandlerConfig, string) {
+// subscriptionOutbound returns the node's outbound, or the invitation of a V2 line.
+func subscriptionOutbound(sub, node, tag string) (*core.OutboundHandlerConfig, string, string) {
 	n, err := subscriptionNode(sub, node)
 	if errors.Is(err, errSubChanged) {
-		return nil, "app_node"
+		return nil, "", "app_node"
 	} else if err != nil {
-		return nil, subscriptionError(err)
+		return nil, "", subscriptionError(err)
 	}
-	if _, ok := subscriptions.V2Invite(n); ok {
-		return nil, "app_v2" // A program can't be sent through a V2 line yet.
+	if invite, ok := subscriptions.V2Invite(n); ok {
+		return nil, invite, ""
 	}
 	var config conf.OutboundDetourConfig
 	out, err := buildSubscriptionOutbound(n, &config, tag)
 	if err != nil {
-		return nil, "subscription_format"
+		return nil, "", "subscription_format"
 	}
-	return out, ""
+	return out, "", ""
 }
 
-func buildAppRoutes(rules []appRule, mainSub, mainNode string, outbound func(sub, node, tag string) (*core.OutboundHandlerConfig, string)) (*appRoutes, string) {
+func buildAppRoutes(rules []appRule, mainSub, mainNode string, outbound func(sub, node, tag string) (*core.OutboundHandlerConfig, string, string)) (*appRoutes, string) {
 	if len(rules) == 0 {
 		return nil, ""
 	}
@@ -139,12 +142,16 @@ func buildAppRoutes(rules []appRule, mainSub, mainNode string, outbound func(sub
 		tag, ok := tags[key]
 		if !ok {
 			tag = "app-" + string(rune('a'+len(tags)))
-			out, code := outbound(r.SubscriptionID, r.NodeID, tag)
+			out, invite, code := outbound(r.SubscriptionID, r.NodeID, tag)
 			if code != "" {
 				return nil, code
 			}
 			tags[key] = tag
-			a.outbounds = append(a.outbounds, out)
+			if invite != "" {
+				a.lines = append(a.lines, &v2Line{invite: invite, line: v2vpn.NewLine(tag)})
+			} else {
+				a.outbounds = append(a.outbounds, out)
+			}
 		}
 		target := &router.RoutingRule_Tag{Tag: tag}
 		if len(r.Apps) > 0 {
@@ -170,7 +177,7 @@ func buildAppRoutes(rules []appRule, mainSub, mainNode string, outbound func(sub
 	}
 	// A site rule wins over a program rule: claude.ai keeps Claude's node in every program.
 	a.rules = append(a.rules, programs...)
-	if len(a.outbounds) == 0 {
+	if len(tags) == 0 {
 		return nil, ""
 	}
 	return a, ""
