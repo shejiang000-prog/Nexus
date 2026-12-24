@@ -472,6 +472,7 @@ function autoPick() {
   }
 }
 function choose(subId, nodeId) {
+  for (const note of document.querySelectorAll(".sub-note")) note.textContent = ""; // may name another node
   const same = source === "subscription" && subId === chosenSub && nodeId === chosenNode;
   if (subId && connected(snapshot[0]) && !same) {
     switchTo(subId, nodeId);
