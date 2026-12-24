@@ -59,7 +59,7 @@ V2 管理页可签发邀请、调整有效期、撤销设备和导出已启用�
 
 订阅的「管理」可设置置顶、排序和是否参与自动选择。勾选「验证网页并尝试备用节点」后，先验证选中节点可到达 example.com，失败时从已参与自动选择的来源尝试最多七个候选。连接期间每 20 秒再次检查，连续两次失败后切换。首页的「按当前网络质量选择节点」会考虑来源置顶、剩余额度、有效期、最近一天同类网络上的网页成功率、耗时、抖动及已有测速结果。点击当前节点的测速按钮会经 VPN 访问 speed.cloudflare.com，下载和上传各 1 MiB。
 
-首页的「订阅与节点」接受 HTTPS 订阅、节点文本、Base64、Clash/mihomo proxies 和 sing-box outbounds。各来源分别加密保存在手机中。具体协议的实测进度见交接记录。配置导出会包含节点连接凭据。
+首页的「订阅与节点」接受 HTTPS 订阅、节点文本、Base64、Clash/mihomo proxies 和 sing-box outbounds。各来源分别加密保存在手机中。具体协议的实测进度见交接记录。订阅的「⋯」菜单可复制订阅链接、复制全部节点链接或导出文件，节点详情可复制单个节点的链接；没有标准链接格式的节点会跳过并提示数量。复制和导出的内容都包含节点连接凭据。选节点时点「选最快」，测完会选中延迟最低的节点；「测速」只显示延迟。
 
 可用的协议为 VLESS（含 REALITY 与 Vision）、VMess、Trojan、Shadowsocks（含 2022 系列）、Hysteria2（含 salamander 混淆与端口跳跃）、TUIC v5 和 AnyTLS。传输方式支持 TCP、TCP HTTP 伪装、WebSocket（含早期数据）、HTTPUpgrade、gRPC 和 XHTTP。Clash 的 `fingerprint` 按叶证书 SHA-256 固定校验。WebSocket 节点未写 SNI 时使用 Host 头，与 mihomo、v2rayN 一致。
 

@@ -48,7 +48,7 @@ private val protocols = setOf("vless", "vmess", "trojan", "ss", "hysteria2", "hy
 internal const val V2_LINE = "nexus-v2"
 private const val V2_PREFIX = "nexus://invite/v2#"
 internal const val V2_NOT_READY = "专线还没准备好，更新订阅后再试"
-private fun linkLine(line: String) = line.trim().let { it.substringBefore("://") in protocols || it.startsWith(V2_PREFIX) }
+internal fun linkLine(line: String) = line.trim().let { it.substringBefore("://") in protocols || it.startsWith(V2_PREFIX) }
 internal fun nodeKey(source: String, node: JSONObject) = source + ":" + Base64.encodeToString(
     java.security.MessageDigest.getInstance("SHA-256").digest(node.toString().toByteArray()),Base64.NO_WRAP)
 internal fun InputStream.bounded(maximum: Int): ByteArray = use { input ->

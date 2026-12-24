@@ -303,6 +303,7 @@ class CatalogCheck : Instrumentation() {
         try {
             when (args.getString("mode")) {
                 "import-speed" -> importSpeedCheck(result)
+                "share-links" -> shareLinksCheck(result)
                 "legacy-cleanup" -> {
                     check(BuildConfig.DEBUG && targetContext.packageName != "dev.nexus.android")
                     val ctx = object : android.content.ContextWrapper(targetContext) {

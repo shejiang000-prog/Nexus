@@ -138,7 +138,7 @@ internal fun rememberDefaultPhysical(connectivity: ConnectivityManager): Network
 }
 
 @Composable
-internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAutomatic:(Boolean,List<NodeRow>)->Unit={_,_->}, addInitially: Boolean = false, manageSource: String? = null, onManageOpened: () -> Unit = {}, onInvite: () -> Unit, onV2Link:(String)->Boolean={false}, onSelected: (NodeRow) -> Unit = {}, onImported: () -> Unit = {}, onPick: (NodeRow,List<NodeRow>) -> Unit = { _,_ -> }, onServer: (() -> Unit)? = null, picker: String? = null, home: @Composable (List<NodeRow>) -> Unit) {
+internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAutomatic:(Boolean,List<NodeRow>)->Unit={_,_->}, addInitially: Boolean = false, manageSource: String? = null, onManageOpened: () -> Unit = {}, onInvite: () -> Unit, onV2Link:(String)->Boolean={false}, onSelected: (NodeRow) -> Unit = {}, onImported: () -> Unit = {}, onPick: (NodeRow,List<NodeRow>) -> Unit = { _,_ -> }, onFastest: (NodeRow,List<NodeRow>) -> Unit = onPick, onServer: (() -> Unit)? = null, picker: String? = null, home: @Composable (List<NodeRow>) -> Unit) {
     val context = LocalContext.current
     val store = remember { Subscriptions(context) }
     val scope = rememberCoroutineScope()
@@ -265,7 +265,8 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
     }
     fun importAndTest(value: String) {
         adding=false
-        if (onV2Link(value.trim())) {input=""; return}
+        // Several lines are a list of nodes, even when the first one is a V2 line.
+        if ('\n' !in value.trim() && onV2Link(value.trim())) {input=""; return}
         if (busy) return
         val name=label.trim().ifEmpty { "机场订阅" }
         update {
@@ -312,21 +313,29 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
         }
     }
     val eligible = remember(visible,problems) { problems?.let { map -> visible.filter { it.favorite !in map } }.orEmpty() }
-    fun measure(batch: List<NodeRow> = eligible) {
+    fun measure(batch: List<NodeRow> = eligible, pickFastest: Boolean = false) {
         if (busy || tunnel.active || physical == null || batch.isEmpty()) return
         // The user's test wins over the automatic background one.
         SubscriptionRefresh.stopTests(context)
         busy = true
         tested = 0
         total = batch.size
+        message = ""
         errorMessage = ""
+        val results = java.util.concurrent.ConcurrentHashMap<String,ProbeResult>()
         probing = batch.mapTo(HashSet()) { it.favorite }
         probeJob = scope.launch {
             try {
                 NodeProbe.run(context,batch) { row,value ->
+                    results[row.favorite] = value
                     scope.launch(Dispatchers.Main.immediate) { tested++; live = live + (row.favorite to value); probing = probing - row.favorite }
                 }
-                message = ""
+                // Connected meanwhile (from the tile, say): picking now would switch the live connection.
+                if (pickFastest && !TunnelService.state.value.active) {
+                    val best = lowestLatency(batch) { results[it.favorite] }
+                    if (best == null) errorMessage = "节点都没测通，没有更换节点"
+                    else { onFastest(best, allRows); message = "已选延迟最低的：${best.title} · ${results[best.favorite]?.ms} ms" }
+                }
             } catch (e: kotlinx.coroutines.CancellationException) { message = "测试已停止"; throw e }
             catch (e: Exception) {
                 android.util.Log.w("NodeProbe", "test failed", e)
@@ -405,7 +414,11 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
                 Text(if (probeJob != null) "已测 $tested / $total" else "测一下就知道哪个快", Modifier.weight(1f),
                     color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 if (probeJob != null) CompactAction(onClick = { probeJob?.cancel() }, filled = false, icon = null) { Text("停止") }
-                else CompactAction(enabled = physical != null && !busy && eligible.isNotEmpty(), onClick = { measure() }, filled = false, icon = Glyph.Bolt) { Text("测速") }
+                else {
+                    val ready = physical != null && !busy && eligible.isNotEmpty()
+                    CompactAction(enabled = ready, onClick = { measure() }, filled = false, icon = null) { Text("测速") }
+                    CompactAction(enabled = ready, onClick = { measure(pickFastest = true) }, filled = false, icon = Glyph.Bolt) { Text("选最快") }
+                }
             }
             if (allRows.size > 20) OutlinedTextField(search, { search = it.take(96) }, Modifier.fillMaxWidth(), label = { Text("搜索节点") }, singleLine = true,
                 shape = Shapes.control,
@@ -438,6 +451,18 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
                 SubscriptionCard(source, store, now, { pickSource(source) }, selected = source.id == activeSource, menu = {
                     SourceMenu(source.label, busy, updating == source.id,
                         refresh = if (source.url.isNotEmpty()) ({ refreshSource(source.id) }) else null,
+                        copySource = if (source.url.isNotEmpty()) ({
+                            errorMessage = ""; message = ""
+                            if (copyLink(context, source.url)) message = "已复制订阅链接，别发给不信任的人" else errorMessage = "复制失败，请再试一次"
+                        }) else null,
+                        copyNodes = {
+                            errorMessage = ""; message = ""
+                            val links = shareLinks(source.nodes)
+                            val skipped = allRows.count { it.source.id == source.id && !Usage.isInfo(it.node.optString("name")) } - links.size
+                            if (links.isEmpty()) errorMessage = "这些节点没有链接格式，请用「导出文件」"
+                            else if (!copyLink(context, links.joinToString("\n"))) errorMessage = "节点太多，复制不下，请用「导出文件」"
+                            else message = "已复制 ${links.size} 个节点的链接" + if (skipped > 0) "，另有 $skipped 个没有链接格式" else ""
+                        },
                         export = { exporting = source; exportConsent = true }, remove = { deleting = source })
                 })
             }
@@ -462,6 +487,10 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
                 if (metric.detail.isNotBlank()) Text(metric.detail, color = theme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
             }
             problems?.get(row.favorite)?.let { Text("无法使用：$it", color = theme.error, fontSize = 14.sp) }
+            shareLink(row.node)?.let { link ->
+                var copied by remember(row.favorite) { mutableStateOf("复制链接") }
+                CompactAction(onClick = { copied = if (copyLink(context, link)) "已复制" else "复制失败" }, filled = false, icon = null) { Text(copied) }
+            }
         } },
         confirmButton = {
             if(problems!=null && problems?.get(row.favorite)==null) PrimaryAction({
@@ -474,8 +503,8 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
         paste = {
             val clipboard=context.getSystemService(android.content.ClipboardManager::class.java)
             val clip=clipboard.primaryClip?.takeIf { it.itemCount==1 }?.getItemAt(0)?.text?.toString()?.trim()
-            if(clip!=null && onV2Link(clip)) { adding=false;input="" }
-            else if(clip!=null && clip.startsWith("https://") && clip.length<=8192) importAndTest(clip)
+            if(clip!=null && '\n' !in clip && onV2Link(clip)) { adding=false;input="" }
+            else if(clip!=null && (clip.startsWith("https://") && clip.length<=8192 || clip.lineSequence().all(::linkLine))) importAndTest(clip)
             else errorMessage="剪贴板里没有订阅链接，可以先复制，或者手动输入"
         },
         scan = { scan.launch(com.journeyapps.barcodescanner.ScanOptions().setDesiredBarcodeFormats("QR_CODE").setOrientationLocked(false).setBeepEnabled(false).setPrompt("扫描节点或邀请二维码")) },
@@ -495,9 +524,10 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
         }) { Text("删除") } }, dismissButton = { SecondaryAction(onClick = { deleting = null }) { Text("取消") } }) }
 }
 
-/** A subscription's update button, which spins while it runs, and its ⋯ menu: export, delete. */
+/** A subscription's update button, which spins while it runs, and its ⋯ menu: copy, export, delete. */
 @Composable
-private fun SourceMenu(label: String, busy: Boolean, updating: Boolean, refresh: (() -> Unit)?, export: () -> Unit, remove: () -> Unit) {
+private fun SourceMenu(label: String, busy: Boolean, updating: Boolean, refresh: (() -> Unit)?, copySource: (() -> Unit)?, copyNodes: () -> Unit,
+                       export: () -> Unit, remove: () -> Unit) {
     val theme = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
     if (refresh != null) {
@@ -514,7 +544,9 @@ private fun SourceMenu(label: String, busy: Boolean, updating: Boolean, refresh:
             Text("⋯", style = MaterialTheme.typography.titleLarge, color = theme.onSurfaceVariant)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = Shapes.control) {
-            DropdownMenuItem(text = { Text("导出节点") }, onClick = { menu = false; export() })
+            if (copySource != null) DropdownMenuItem(text = { Text("复制订阅链接") }, onClick = { menu = false; copySource() })
+            DropdownMenuItem(text = { Text("复制节点链接") }, onClick = { menu = false; copyNodes() })
+            DropdownMenuItem(text = { Text("导出文件") }, onClick = { menu = false; export() })
             DropdownMenuItem(text = { Text("删除", color = theme.error) }, onClick = { menu = false; remove() })
         }
     }
@@ -523,11 +555,11 @@ private fun SourceMenu(label: String, busy: Boolean, updating: Boolean, refresh:
 /** The connect page's node list for the subscription in use. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun NodePickerSheet(source: String, bypass: Boolean, close: () -> Unit, onPick: (NodeRow, List<NodeRow>) -> Unit) {
+internal fun NodePickerSheet(source: String, bypass: Boolean, close: () -> Unit, onFastest: (NodeRow, List<NodeRow>) -> Unit, onPick: (NodeRow, List<NodeRow>) -> Unit) {
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = Shapes.sheet, containerColor = MaterialTheme.colorScheme.background) {
         Box(Modifier.fillMaxHeight(.86f)) {
-            SubscriptionScreen(bypass, onInvite = {}, picker = source, onPick = onPick) { }
+            SubscriptionScreen(bypass, onInvite = {}, picker = source, onPick = onPick, onFastest = onFastest) { }
         }
     }
 }

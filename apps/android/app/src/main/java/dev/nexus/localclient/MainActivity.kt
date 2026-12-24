@@ -50,7 +50,7 @@ class MainActivity : ComponentActivity() {
         val clipboard=getSystemService(android.content.ClipboardManager::class.java)
         runCatching {
             val desc=clipboard.primaryClipDescription ?: return
-            if (desc.timestamp==checkedClip || desc.label=="Nexus 发出的邀请" || !desc.hasMimeType("text/plain")) return
+            if (desc.timestamp==checkedClip || desc.label?.toString() in ownClipLabels || !desc.hasMimeType("text/plain")) return
             checkedClip=desc.timestamp
             // Reading the clip shows Android's paste notice; only look at text copied in the last 10 minutes.
             if (System.currentTimeMillis()-desc.timestamp !in 0..600_000L) return
@@ -253,7 +253,7 @@ class MainActivity : ComponentActivity() {
                                     SubscriptionCards(shown,store,System.currentTimeMillis()) { addSubscription=false;page="订阅" }
                                 } })
                             if(picking) shownRow?.source?.id?.let { source ->
-                                NodePickerSheet(source,bypass,{ picking=false }) { row,all -> pickRow(row,all);picking=false }
+                                NodePickerSheet(source,bypass,{ picking=false },onFastest=::pickRow) { row,all -> pickRow(row,all);picking=false }
                             }
                         }
                     }
