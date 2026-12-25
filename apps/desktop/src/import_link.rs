@@ -14,7 +14,7 @@ use std::{
     thread,
 };
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 static PENDING: Mutex<Option<(String, String)>> = Mutex::new(None);
 const EVENT_NAME: &str = "Local\\NexusDesktopImport";
@@ -148,11 +148,7 @@ pub(super) fn listen(app: AppHandle) {
             *PENDING.lock().unwrap() = Some(found);
             let _ = app.emit("nexus-import", ());
         }
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
-        }
+        super::show_window(&app);
     });
 }
 
