@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -47,6 +48,29 @@ func TestAirportNode(t *testing.T) {
 			go func() { defer c.Close(); io.Copy(c, c) }()
 		}
 	}()
+	// Sends a byte a second, and hangs up when the other side stops sending.
+	ticks, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticks.Close()
+	go func() {
+		for {
+			c, err := ticks.Accept()
+			if err != nil {
+				return
+			}
+			go func() { io.Copy(io.Discard, c); c.Close() }()
+			go func() {
+				for {
+					if _, err := c.Write([]byte("x")); err != nil {
+						return
+					}
+					time.Sleep(time.Second)
+				}
+			}()
+		}
+	}()
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +98,7 @@ func TestAirportNode(t *testing.T) {
 	setUsers(true)
 
 	var log bytes.Buffer
-	cmd := exec.Command(bin, "airport", "-dir", dir, "-ip", "127.0.0.1", "-port", strconv.Itoa(port), "-allow-exact", echo.Addr().String())
+	cmd := exec.Command(bin, "airport", "-dir", dir, "-ip", "127.0.0.1", "-port", strconv.Itoa(port), "-allow-exact", echo.Addr().String()+","+ticks.Addr().String())
 	cmd.Env = []string{"HOME=" + dir, "GORACE=atexit_sleep_ms=0"}
 	cmd.Stderr = &log
 	if err := cmd.Start(); err != nil {
@@ -137,6 +161,46 @@ func TestAirportNode(t *testing.T) {
 	}
 	id, _ := hex.DecodeString(receipt.DeviceID)
 
+	// Flows stay open through more than a minute without data, in both directions or
+	// only from the client.
+	const quiet = 66 * time.Second
+	quietDone := make(chan error, 4)
+	for _, mode := range []string{"h2", "h3"} {
+		c, err := mobile.StartPinned(invite.Authority(), endpoint, mode, nil, id, nil, deviceSigner{key}, nil, nil, nil, pin)
+		if err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		defer c.Stop()
+		go func() {
+			s, err := c.DialTCP(echo.Addr().String(), nil)
+			if err == nil {
+				defer s.Close()
+				time.Sleep(quiet)
+				got := make([]byte, 5)
+				if _, err = s.Write([]byte("hello")); err == nil {
+					_, err = io.ReadFull(streamReader{s}, got)
+				}
+			}
+			if err != nil {
+				err = fmt.Errorf("%s flow silent both ways: %w", mode, err)
+			}
+			quietDone <- err
+		}()
+		go func() {
+			s, err := c.DialTCP(ticks.Addr().String(), nil)
+			if err == nil {
+				defer s.Close()
+				for start := time.Now(); err == nil && time.Since(start) < quiet; {
+					_, err = s.Read(16)
+				}
+			}
+			if err != nil {
+				err = fmt.Errorf("%s flow with a silent client: %w", mode, err)
+			}
+			quietDone <- err
+		}()
+	}
+
 	const size = 256 << 10
 	var sent int
 	for _, mode := range []string{"h2", "h3"} {
@@ -178,6 +242,12 @@ func TestAirportNode(t *testing.T) {
 			t.Fatalf("usage not recorded: %+v", usage)
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+
+	for range 4 {
+		if err := <-quietDone; err != nil {
+			t.Error(err)
+		}
 	}
 
 	// Removing the user cuts an open flow within two seconds.

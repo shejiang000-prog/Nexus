@@ -13,7 +13,7 @@ func TestOpenFlowsSurviveIdle(t *testing.T) {
 				t.Parallel()
 				testNode(t, true, false, func(t *testing.T, l *nodeLab) {
 					_, client := l.client(t, mode)
-					deadline := time.AfterFunc(time.Minute, client.Stop)
+					deadline := time.AfterFunc(90*time.Second, client.Stop)
 					defer deadline.Stop()
 					var echo func(string)
 					if network == "tcp" {
@@ -49,7 +49,12 @@ func TestOpenFlowsSurviveIdle(t *testing.T) {
 						}
 					}
 					echo("before idle")
-					time.Sleep(45 * time.Second)
+					// A quiet TCP flow has no time limit. UDP ends after a minute.
+					quiet := 66 * time.Second
+					if network == "udp" {
+						quiet = 45 * time.Second
+					}
+					time.Sleep(quiet)
 					echo("after idle")
 				})
 			})

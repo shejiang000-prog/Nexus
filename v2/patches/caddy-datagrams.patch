@@ -1,3 +1,19 @@
+--- a/modules/caddyhttp/app.go
++++ b/modules/caddyhttp/app.go
+@@ -409,10 +409,11 @@
+ 		if srv.ReadHeaderTimeout == 0 {
+ 			srv.ReadHeaderTimeout = defaultReadHeaderTimeout // see #6663
+ 		}
+-		if srv.ReadIdleTimeout == 0 {
++		// A tunnel on a datagram listener is one long request and may be silent for minutes.
++		if srv.ReadIdleTimeout == 0 && !srv.EnableDatagrams {
+ 			srv.ReadIdleTimeout = defaultReadIdleTimeout
+ 		}
+-		if srv.WriteIdleTimeout == 0 {
++		if srv.WriteIdleTimeout == 0 && !srv.EnableDatagrams {
+ 			srv.WriteIdleTimeout = defaultWriteIdleTimeout
+ 		}
+ 		if srv.MaxWriteChunk == 0 {
 --- a/modules/caddyhttp/server.go
 +++ b/modules/caddyhttp/server.go
 @@ -44,6 +44,9 @@
