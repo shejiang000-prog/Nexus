@@ -27,6 +27,26 @@ internal data class ProbeSite(val host: String, val path: String, val expected: 
 /** First response status, and the round trip of a repeat request on the same connection when it worked. */
 private class Answer(val status: Int, val rtt: Long?)
 
+private val detachedWork = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+/**
+ * Runs a blocking native call without ever waiting for it after a timeout or cancellation, so a
+ * test that is stopped lets go of the engine at once. The call reports what it opened; that is
+ * closed when the caller leaves, or right away when it only opens after the caller has left.
+ * Null means the time ran out.
+ */
+internal suspend fun <C : Any, T> detached(limit: Long, close: (C) -> Unit, call: (opened: (C) -> Unit) -> T): Result<T>? {
+    val lock = Any()
+    var held: C? = null
+    var left = false
+    val io = detachedWork.async { runCatching { call { value ->
+        val late = synchronized(lock) { if (!left) held = value; left }
+        if (late) { close(value); throw ConnectException() }
+    } } }
+    try { return withTimeoutOrNull(limit) { io.await() } }
+    finally { synchronized(lock) { left = true; held }?.let(close) }
+}
+
 internal object NodeProbe {
     private const val REPEAT_MS = 3000L
     private val sites = listOf(ProbeSite("cp.cloudflare.com","/generate_204",204), ProbeSite("example.com","/",200))
@@ -179,28 +199,23 @@ internal object NodeProbe {
      * A V2 line: the same measure as the other nodes, over a V2 connection bound to the
      * physical network. Two requests on one stream; the second round trip is the latency.
      */
-    private suspend fun probeV2(node: V2Node, network: android.net.Network): ProbeResult = coroutineScope {
-        val client = java.util.concurrent.atomic.AtomicReference<mobile.Client?>()
-        val io = async(Dispatchers.IO) { runCatching { v2Request(node, network, client) } }
-        try {
-            withTimeoutOrNull(8000 + REPEAT_MS) { io.await() }?.getOrElse { e ->
-                val reason = when (if (e is Exception) runCatching { mobile.Mobile.errorCode(e) }.getOrDefault(0) else 0) {
-                    2 -> "握手失败"
-                    else -> if (e is SocketTimeoutException) "超时" else "节点拒绝"
-                }
-                ProbeResult(-1, reason, "$V2_PROBE_SITE · $reason")
-            } ?: ProbeResult(-1, "超时", "$V2_PROBE_SITE · 超时")
-        } finally { client.getAndSet(null)?.stop() }
-    }
+    private suspend fun probeV2(node: V2Node, network: android.net.Network): ProbeResult =
+        detached<mobile.Client, ProbeResult>(8000 + REPEAT_MS, { it.stop() }) { v2Request(node, network, it) }?.getOrElse { e ->
+            val reason = when (if (e is Exception) runCatching { mobile.Mobile.errorCode(e) }.getOrDefault(0) else 0) {
+                2 -> "握手失败"
+                else -> if (e is SocketTimeoutException) "超时" else "节点拒绝"
+            }
+            ProbeResult(-1, reason, "$V2_PROBE_SITE · $reason")
+        } ?: ProbeResult(-1, "超时", "$V2_PROBE_SITE · 超时")
 
     private const val V2_PROBE_SITE = "cp.cloudflare.com"
 
     /** Like [probe]: a site that refuses the node's IP (Cloudflare answers some with 403) falls back to the next. */
-    private fun v2Request(node: V2Node, network: android.net.Network, holder: java.util.concurrent.atomic.AtomicReference<mobile.Client?>): ProbeResult {
+    private fun v2Request(node: V2Node, network: android.net.Network, opened: (mobile.Client) -> Unit): ProbeResult {
         val client = mobile.Mobile.startPinned(node.authority, node.endpoint, "auto", node.ca, node.deviceIdBytes, null, node.signer(),
             mobile.Protector { fd -> runCatching { ParcelFileDescriptor.fromFd(fd).use { network.bindSocket(it.fileDescriptor) }; true }.getOrDefault(false) },
             mobile.Resolver { host -> network.getAllByName(host).joinToString(",") { it.hostAddress!! } }, null, node.pin)
-        holder.set(client)
+        opened(client)
         val details = mutableListOf<String>()
         for (site in sites) {
             val stream = client.dialTCP("${site.host}:80", null)

@@ -367,7 +367,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
             } else Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                 Text(sources.firstOrNull { it.id == picker }?.label ?: "节点", style = MaterialTheme.typography.headlineMedium, maxLines = 1,
                     modifier = Modifier.weight(1f, fill = false))
-                Text("${visible.size} 个节点", Modifier.padding(bottom = 4.dp), color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                Text("${visible.size} 个节点 · 长按看详情", Modifier.padding(bottom = 4.dp), color = theme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }
             // A running batch shows how far it has got; other work shows an indeterminate bar.
             AnimatedVisibility(busy,enter=fadeIn(motionTween(Motion.standard))+expandVertically(motionTween(Motion.standard)),
@@ -439,7 +439,7 @@ internal fun SubscriptionScreen(bypass: Boolean, automatic:Boolean=false, onAuto
                 fadeOutSpec=motionTween(Motion.quick))) { ListEntrance(index) { Column {
                 SignalNode(row.region,row.title,if(grouped) row.typeLabel else row.typeLabel+" · "+row.source.label,
                     metric?.takeIf {it.ok}?.ms,chosenNode==row.favorite,info,{detail=row},
-                    if(!busy && usable) ({
+                    if(usable) ({
                         onPick(row,allRows)
                     }) else null,
                     groupPlace(index,visible.lastIndex,starts,ends),testing=row.favorite in probing,failed=metric?.ok==false)

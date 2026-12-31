@@ -223,7 +223,9 @@ internal fun SignalNode(region:String,name:String,detail:String,latency:Long?,se
     val tint by animateColorAsState(if(selected) p.signalSoft else Color.Transparent,motionTween(Motion.standard),label="选中底色")
     Column(Modifier.fillMaxWidth().clip(place.shape()).background(c.surface).background(tint)) {
         if(place==GroupPlace.Middle || place==GroupPlace.Last) HorizontalDivider(Modifier.padding(start=56.dp),color=c.outlineVariant)
-        Row(Modifier.fillMaxWidth().clickable(onClick=onDetails).padding(start=Space.md,end=Space.xxs).heightIn(min=52.dp),
+        // One tap uses the node; a long press (or a tap on a node that cannot be used) shows its details.
+        Row(Modifier.fillMaxWidth().combinedClickable(role=Role.Button,onClickLabel=if(onSelect!=null)"使用此节点" else "查看详情",
+            onLongClickLabel="查看详情",onLongClick=onDetails,onClick=onSelect ?: onDetails).padding(start=Space.md,end=Space.xxs).heightIn(min=52.dp),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(Space.md)) {
             RegionBadge(region)
             Column(Modifier.weight(1f).padding(vertical=6.dp)) {
@@ -232,8 +234,7 @@ internal fun SignalNode(region:String,name:String,detail:String,latency:Long?,se
                 if(info.isNotBlank()) Text(info,color=signalAmber,style=MaterialTheme.typography.bodySmall)
             }
             LatencyMeter(latency,testing,failed)
-            if(onSelect!=null || selected) Box(Modifier.size(44.dp).then(if(onSelect!=null)Modifier.clickable(role=Role.Button,onClick=onSelect)
-                .semantics {contentDescription="使用此节点"} else Modifier),contentAlignment=Alignment.Center){
+            if(onSelect!=null || selected) Box(Modifier.size(44.dp),contentAlignment=Alignment.Center){
                 SelectionDot(selected)
             }
         }

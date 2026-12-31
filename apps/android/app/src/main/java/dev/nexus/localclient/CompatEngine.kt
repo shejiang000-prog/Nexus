@@ -1,6 +1,5 @@
 package dev.nexus.localclient
 
-import kotlin.concurrent.withLock
 import android.net.Network
 import android.net.Uri
 import android.net.VpnService
@@ -119,6 +118,14 @@ object CompatEngine {
         return uri.buildUpon().encodedQuery((kept + "pcs=$value").joinToString("&")).build()
     }
 
+    private fun stopped(cancel: ParcelFileDescriptor): Boolean {
+        val poll = android.system.StructPollfd().apply {
+            fd = cancel.fileDescriptor
+            events = android.system.OsConstants.POLLIN.toShort()
+        }
+        return android.system.Os.poll(arrayOf(poll), 0) != 0
+    }
+
     fun waitForStop(cancel: ParcelFileDescriptor, health: (() -> Boolean)?, running: (() -> Boolean)? = null) {
         val poll = android.system.StructPollfd().apply {
             fd = cancel.fileDescriptor
@@ -171,7 +178,16 @@ object CompatEngine {
     }
 
     internal fun run(service: VpnService, network: Network, systemDns: String, outbound: JSONObject,
-                          tun: ParcelFileDescriptor, cancel: ParcelFileDescriptor, health: (() -> Boolean)?, split: ByteArray = byteArrayOf(), v2: V2Session? = null, ready: () -> Unit): Int = engineLock.withLock {
+                          tun: ParcelFileDescriptor, cancel: ParcelFileDescriptor, health: (() -> Boolean)?, split: ByteArray = byteArrayOf(), v2: V2Session? = null, ready: () -> Unit): Int {
+        // An attempt the user has already ended must not queue for the engine or start it.
+        while (!engineLock.tryLock(200, java.util.concurrent.TimeUnit.MILLISECONDS)) if (stopped(cancel)) return 0
+        try {
+            return if (stopped(cancel)) 0 else runLocked(service, network, systemDns, outbound, tun, cancel, health, split, v2, ready)
+        } finally { engineLock.unlock() }
+    }
+
+    private fun runLocked(service: VpnService, network: Network, systemDns: String, outbound: JSONObject,
+                          tun: ParcelFileDescriptor, cancel: ParcelFileDescriptor, health: (() -> Boolean)?, split: ByteArray, v2: V2Session?, ready: () -> Unit): Int {
         socketProtection = { fd ->
             runCatching {
                 check(service.protect(fd))

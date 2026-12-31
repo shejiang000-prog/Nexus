@@ -329,7 +329,8 @@ class TunnelService : VpnService() {
                         disconnect()
                         state.value = TunnelState(node = plan.node, error = V2Connection.error(result, plan.v2.key.startsWith("v2s:")))
                     } else if (result != 0 && network != null && (failures <= 8 || plan.checkKey != null || plan.v2 != null)) {
-                        state.value = TunnelState(vpn = true, node = plan.node, error = if (plan.v2 != null) V2Connection.error(result, plan.v2.key.startsWith("v2s:")) else "节点不可用，正在等待重试")
+                        state.value = if (plan.v2 != null && V2Connection.quiet(result, failures)) TunnelState(starting = true, vpn = true, node = plan.node)
+                        else TunnelState(vpn = true, node = plan.node, error = if (plan.v2 != null) V2Connection.error(result, plan.v2.key.startsWith("v2s:")) else "节点不可用，正在等待重试")
                         main.postDelayed({
                             if (token == serial) {
                                 val next = if (attempt >= 1 || plan.checkKey!=null) runCatching { nextPlan(plan) }.getOrDefault(plan) else plan
